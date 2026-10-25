@@ -122,3 +122,11 @@ failure probe. The separate Embedded job keeps its own matched compiler/SDK
 pair. Release publication checks the package-owned lane as well as the
 Framework consumer evidence; consumer success does not hide an unexecuted
 package lane.
+
+Native PostgreSQL verification builds test bundles for the executing macOS host.
+Xcode's package scheme also links the unselected SQLite test bundle; a CI SQLite
+library built for the host OS must not be linked into a test executable claiming
+a lower deployment target. The harness supplies the host deployment target only
+to its test build. The package's macOS 15 product declaration and consumer builds
+remain unchanged. This lane proves host execution, not runtime compatibility on
+every older supported OS. Compiler/linker warnings remain failures.

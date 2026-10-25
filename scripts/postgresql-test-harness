@@ -224,7 +224,7 @@ summary_number() {
   printf '%s' "$summary" | jq -er ".${key}"
 }
 
-for command in jq xcodebuild xcrun plutil perl rg tee awk; do
+for command in jq xcodebuild xcrun plutil perl rg tee awk sw_vers; do
   if ! command -v "$command" >/dev/null 2>&1; then
     echo "error: required command not found: $command" >&2
     exit 1
@@ -331,6 +331,7 @@ set +e
     -skipPackageUpdates \
     -only-testing:PostgreSQLStorageTests \
     "SWIFT_EXEC=$PINNED_SWIFT_COMPILER" \
+    "MACOSX_DEPLOYMENT_TARGET=$(sw_vers -productVersion)" \
     "HEADER_SEARCH_PATHS=\$(inherited) $FDB_SDK_INCLUDE_DIRECTORY" \
     "LIBRARY_SEARCH_PATHS=\$(inherited) $FDB_SDK_LIBRARY_DIRECTORY" \
     2>&1 | tee "$build_log"
