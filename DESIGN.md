@@ -113,3 +113,12 @@ Package-wide invariants (each is owned in detail by the module design):
 Test procedure, expected counts, and service lifecycle are owned by
 [AGENTS.md](AGENTS.md). Tests run through `xcodebuild test` with an external
 timeout and a unique `.xcresult`.
+
+The PostgreSQL CI job selects the same compiler identity required by
+`scripts/postgresql-test-harness`. A mismatching identity fails before scheme
+resolution or backend tests; a workflow success must include the exact full
+PostgreSQL count, focused checkpoint cases and the explicit missing-environment
+failure probe. The separate Embedded job keeps its own matched compiler/SDK
+pair. Release publication checks the package-owned lane as well as the
+Framework consumer evidence; consumer success does not hide an unexecuted
+package lane.
