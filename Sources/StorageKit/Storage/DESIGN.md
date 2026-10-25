@@ -46,7 +46,7 @@ state; no second cursor state is introduced at the caller boundary.
   ```text
   pre-validation
       -> publish the advancing boundary
-      -> cooperative executor handoff
+      -> bounded cooperative handoff when the cursor quantum is exhausted
       -> cancellation recheck
       -> one backend advance
       -> cancellation check
@@ -54,10 +54,15 @@ state; no second cursor state is introduced at the caller boundary.
       -> publish ready/exhaustion or resolve finish boundary
   ```
 
-  The handoff is common to every target and occurs only after the advancing
-  boundary is visible. It bounds immediate actor-hop stack growth without
-  changing advance exclusivity; cancellation observed after the handoff enters
-  the existing terminal cleanup path before backend advance.
+  The scheduling owner is the same private cursor actor on every target. The
+  first advance hands off; later advances hand off after a bounded number of
+  uninterrupted immediate advances. Every advance still publishes its boundary
+  and performs cancellation and scope validation. The quantum is an internal
+  operating value selected by matched performance and default-stack WASM probes;
+  it cannot be made unbounded. The selected quantum is 16 advances, validated against
+  those gates. No target removes actor isolation or changes
+  advance exclusivity. Cancellation observed after a handoff enters terminal
+  cleanup before backend advance.
 
 - Post-validation is completed before a row becomes observable, before the
   ready state is published, and before a concurrent finish boundary resolves.
@@ -129,10 +134,15 @@ the `KeyValueCursor` for its lifetime and invoked synchronously at the defined
 boundaries. Backend-owned byte buffers are returned unchanged and remain owned
 by their result values.
 
+| Logical state | Native / standard WASM / Embedded storage | Isolation and entry points | Release |
+|---|---|---|---|
+| Advance phase and remaining handoff budget | Same `State` and `Int` stored in the generic cursor actor | Actor-isolated `next`, `finish`, `completeCleanup`; no target branch | Existing terminal finish and actor release |
+| Advance/finish boundary waiters | Same mutex-backed boundary owners | Existing scoped memory access; no await while locked | Existing resolve and lifetime completion |
+
 ## Failure, Concurrency, and Constraints
 
-Actor isolation orders the cooperative executor handoff, suspendable backend
-I/O, and finish coordination; no mutex is held across `await`. A concurrent
+Actor isolation owns the remaining-advance counter, cooperative handoff,
+suspendable backend I/O, and finish coordination; no mutex is held across `await`. A concurrent
 advance or finish during the handoff observes the existing advancing boundary.
 Cancellation and scope revocation are terminal for iteration and await backend
 cleanup before escaping. Cleanup failures retain the `StorageRangeCleanupError`
@@ -149,7 +159,10 @@ and finish behavior across the cooperative handoff. The deterministic finish
 test observes the actor's advancing state before resuming backend advance and
 proves that backend finish and owner release occur after post-validation. A
 WASM immediate-completion range probe on the default runtime stack proves that
-repeated advances do not accumulate actor-hop stack frames.
+repeated advances keep actor-hop stack depth bounded on the default runtime
+stack. Changing the scheduling quantum requires that probe on both standard and
+Embedded WASM, existing cancellation/finish/revocation tests and the dependent
+FullText performance gate. Per-row validation and cleanup cannot be batched.
 
 Changes to this component require its focused tests and a dependent
 database-framework cursor check. Backend adapter tests are required when a
@@ -450,3 +463,35 @@ The CP-06 budget case also requires an exact owning work-limit cause at
 commit, repeated commit observation, rejection of access after terminal failure,
 and authoritative journal closure. Shared terminal-completion regression tests
 cover pending followers and composed cleanup payloads without backend mapping.
+
+### Cursor Scheduling Verification (2026-10-26)
+
+The actor-owned quantum replaces the per-row handoff introduced by `3959937`.
+It changes scheduling frequency only; each row retains the same advance boundary,
+pre/post scope validation, cancellation checks, typed errors, and terminal cleanup.
+The existing 1,024-row behavioral test now also checks all 2,050 validations.
+Native cursor lifecycle tests pass 26/26; the complete StorageKit test target
+passes 390 tests (393 parameter-expanded executions), with no failures, skips,
+expected failures, or runtime warnings. Tests run through Xcode with the pinned
+workspace compiler; the isolated test package contains byte-identical package
+owned test sources and links the actual StorageKit implementation.
+
+Both Swift 6.4.1 release SDKs (`_wasm` and `_wasm-embedded`,
+`wasm32-unknown-wasip1`) execute the same 100,000-row immediate-completion probe
+on Node.js 24.19.0 WASI Preview 1 with the default stack and SDK executor.
+The probe checks 200,002 validations, typed scope revocation with/without cleanup
+failure, cancellation, finish during an advance, and exactly-once owner release.
+The host is single-threaded; this is cooperative task/actor evidence, not a
+claim of multi-threaded WASM execution. SwiftBuild emits its unused `-rdynamic`
+clang argument warning; raw build logs retain it. No internal compiler failure
+or runtime warning occurred.
+
+Five alternating matched native measurement pairs use the unchanged FullText
+workload, compiler, pins, input, and 15 samples per metric. Medians of run
+medians change from 17,283.917 to 12,441.917 microseconds for intersection
+(-28.0%) and from 8,423.250 to 6,262.750 for union (-25.6%). Checksums remain 18.
+These are diagnostic executable observations on the local host; downstream
+Framework Xcode/CI gates still own the committed URL graph and their unchanged
+performance maxima. Evidence is retained under the workspace task directory
+`.codex-tools/ci-repair-20261025/` (`matched-fulltext`, `storage-native-*`, and
+`cursor-target-runtime.json`).

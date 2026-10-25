@@ -7,13 +7,16 @@ import Testing
 struct TransactionRangeCleanupTests {
     @Test func bufferedCursorAdvancesPreserveRowsAndFinishExactlyOnce() async throws {
         let recorder = RangeIterationRecorder()
+        let validations = Mutex(0)
         let rows: [(ByteString, ByteString)] = (0..<1_024).map { index in
             ([UInt8(index >> 8), UInt8(index & 255)], [0x11])
         }
         var cursor = KeyValueCursor(consuming: FinishRecordingRows(
             rows: rows,
             iterationRecorder: recorder
-        ))
+        )).validatingScope {
+            validations.withLock { $0 += 1 }
+        }
         for expected in rows {
             let actual = try await cursor.next()
             #expect(actual?.0 == expected.0)
@@ -24,6 +27,7 @@ struct TransactionRangeCleanupTests {
         try await cursor.finish()
         #expect(recorder.nextCount == rows.count + 1)
         #expect(recorder.finishCount == 1)
+        #expect(validations.withLock { $0 } == 2 * (rows.count + 1))
     }
 
     @Test func successfulConsumptionFinishesExactlyOnce() async throws {

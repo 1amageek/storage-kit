@@ -279,6 +279,7 @@ private actor TypedKeyValueCursorState<Result: TransactionRangeResult>:
     }
 
     private var state: State
+    private var advancesUntilHandoff = 0
     private let lifetime: KeyValueCursorLifetime
     private let onFinishWhileAdvancing: (@Sendable () -> Void)?
 
@@ -337,9 +338,13 @@ private actor TypedKeyValueCursorState<Result: TransactionRangeResult>:
 
         let element: KeyValueCursor.Element?
         do {
-            // Bound uninterrupted advances even when backend rows are buffered.
-            // The advancing boundary remains authoritative across this yield.
-            await Task.yield()
+            // Bound immediate actor-hop chains without scheduling every row.
+            // Advance exclusivity remains authoritative across each handoff.
+            if advancesUntilHandoff == 0 {
+                await Task.yield()
+                advancesUntilHandoff = 16
+            }
+            advancesUntilHandoff -= 1
             try ensureStorageTaskIsActive()
             element = try await cursor.next()
             try ensureStorageTaskIsActive()
