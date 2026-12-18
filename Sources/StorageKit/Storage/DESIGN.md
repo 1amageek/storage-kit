@@ -495,3 +495,11 @@ Framework Xcode/CI gates still own the committed URL graph and their unchanged
 performance maxima. Evidence is retained under the workspace task directory
 `.codex-tools/ci-repair-20261025/` (`matched-fulltext`, `storage-native-*`, and
 `cursor-target-runtime.json`).
+
+### Bounded consumer termination
+
+A cursor consumer may return false after a row to stop before the next
+advance. This is a successful terminal decision only if finish succeeds.
+Exhaustion, validation failure, cancellation and secondary cleanup errors
+use the same ownership boundary as full consumption. Test advance counts,
+exactly-once cleanup and propagation of finish failure.

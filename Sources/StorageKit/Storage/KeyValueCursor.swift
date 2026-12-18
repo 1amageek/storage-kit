@@ -199,6 +199,17 @@ public struct KeyValueCursor: Sendable {
     public mutating func consume(
         _ body: (ByteString, ByteString) async throws -> Void
     ) async throws {
+        try await consumeWhile { key, value in
+            try await body(key, value)
+            return true
+        }
+    }
+
+    /// Ends the range without another advance when the consumer returns false.
+    /// Cleanup is awaited even when consumption stops on the first row.
+    public mutating func consumeWhile(
+        _ shouldContinue: (ByteString, ByteString) async throws -> Bool
+    ) async throws {
         while true {
             let element: Element?
             do {
@@ -226,7 +237,7 @@ public struct KeyValueCursor: Sendable {
 
             guard let (key, value) = element else { break }
             do {
-                try await body(key, value)
+                if try await !shouldContinue(key, value) { break }
             } catch {
                 let bodyError = error
                 do {

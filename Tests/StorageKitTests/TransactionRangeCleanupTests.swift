@@ -30,6 +30,30 @@ struct TransactionRangeCleanupTests {
         #expect(validations.withLock { $0 } == 2 * (rows.count + 1))
     }
 
+    @Test func boundedConsumerStopsBeforeAdvancingAgain() async throws {
+        let recorder = RangeIterationRecorder()
+        var cursor = KeyValueCursor(consuming: FinishRecordingRows(
+            rows: [([0x01], [0x11]), ([0x02], [0x12])], iterationRecorder: recorder))
+        try await cursor.consumeWhile { key, _ in key != [0x01] }
+        try await cursor.finish()
+        #expect(recorder.nextCount == 1)
+        #expect(recorder.finishCount == 1)
+    }
+
+    @Test func boundedConsumerSurfacesFinishFailure() async throws {
+        let recorder = RangeIterationRecorder(finishError: .finish)
+        var cursor = KeyValueCursor(consuming: FinishRecordingRows(
+            rows: [([0x01], [0x11])], iterationRecorder: recorder))
+        do {
+            try await cursor.consumeWhile { _, _ in false }
+            Issue.record("Expected finish failure")
+        } catch let error as RangeCleanupFailure {
+            #expect(error == .finish)
+        }
+        #expect(recorder.nextCount == 1)
+        #expect(recorder.finishCount == 1)
+    }
+
     @Test func successfulConsumptionFinishesExactlyOnce() async throws {
         let iterationRecorder = RangeIterationRecorder()
         let rows = FinishRecordingRows(
