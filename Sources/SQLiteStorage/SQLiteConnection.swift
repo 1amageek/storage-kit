@@ -14,6 +14,9 @@ private let sqliteTransientDestructor = unsafeBitCast(
 /// Uses a `WITHOUT ROWID` table for efficient BLOB primary key B-tree storage.
 final class SQLiteConnection {
     private var db: OpaquePointer?
+    // Connection access is serialized by SQLiteConnectionHandle. An idle
+    // statement owns no bindings or rows and cannot escape this connection.
+    private var idleInserts: [String: OpaquePointer] = [:]
     private var rangeCursors: [UInt64: RangeCursor] = [:]
     private var rangeCursorIdentifiersByOwner: [UInt64: Set<UInt64>] = [:]
     private var nextRangeCursorIdentifier: UInt64 = 1
@@ -42,6 +45,7 @@ final class SQLiteConnection {
             throw SQLiteErrorMapper.map(rc: rc, operation: .open, message: message)
         }
         self.db = opened
+        try execute("PRAGMA foreign_keys=ON")
     }
 
     /// Creates the KV table, enables WAL mode, and sets the busy timeout.
@@ -500,6 +504,8 @@ final class SQLiteConnection {
         while let identifier = rangeCursors.keys.first {
             finalizeRangeCursor(identifier: identifier)
         }
+        for statement in idleInserts.values { sqlite3_finalize(statement) }
+        idleInserts.removeAll()
         sqlite3_close_v2(db)
         self.db = nil
     }
@@ -848,5 +854,70 @@ private enum SQLiteErrorMapper {
             message: "SQLite \(operation.rawValue) failed",
             underlyingDescription: "rc=\(rc): \(message)"
         )
+    }
+}
+
+extension SQLiteConnection {
+    func executeRelation(_ plan: RelationPlan.Statement) throws -> [[RelationPlan.Value]] {
+        let inserting = plan.text.hasPrefix("INSERT INTO storagekit_relation_")
+        var statement: OpaquePointer? = inserting ? idleInserts.removeValue(forKey: plan.text) : nil
+        var completed = false
+        defer {
+            if let statement, inserting, completed, idleInserts.count < 8,
+               sqlite3_reset(statement) == SQLITE_OK, sqlite3_clear_bindings(statement) == SQLITE_OK {
+                idleInserts[plan.text] = statement
+            } else {
+                sqlite3_finalize(statement)
+            }
+        }
+        if statement == nil { try prepareStatement(plan.text, into: &statement) }
+        for (offset, argument) in plan.arguments.enumerated() {
+            let position = Int32(offset + 1)
+            let status: Int32
+            switch argument {
+            case .null: status = sqlite3_bind_null(statement, position)
+            case .real(let value): status = sqlite3_bind_double(statement, position, value)
+            case .integer(let value): status = sqlite3_bind_int64(statement, position, value)
+            case .text(let value):
+                status = value.withCString { sqlite3_bind_text(statement, position, $0, -1, sqliteTransientDestructor) }
+            }
+            guard status == SQLITE_OK else {
+                throw SQLiteErrorMapper.map(rc: status, operation: .execute, message: currentErrorMessage)
+            }
+        }
+        guard sqlite3_column_count(statement) == plan.columns.count else { throw RelationPlan.Failure.corrupt }
+        var rows = [[RelationPlan.Value]]()
+        while true {
+            try Task.checkCancellation()
+            let status = sqlite3_step(statement)
+            if status == SQLITE_DONE { completed = true; return rows }
+            guard status == SQLITE_ROW else {
+                throw SQLiteErrorMapper.map(rc: status, operation: .execute, message: currentErrorMessage)
+            }
+            guard rows.count < plan.maximum else { throw RelationPlan.Failure.excessRows }
+            var row = [RelationPlan.Value]()
+            for (offset, column) in plan.columns.enumerated() {
+                let index = Int32(offset)
+                switch (column, sqlite3_column_type(statement, index)) {
+                case (.integer, SQLITE_INTEGER), (.optionalInteger, SQLITE_INTEGER):
+                    row.append(.integer(sqlite3_column_int64(statement, index)))
+                case (.optionalReal, SQLITE_FLOAT), (.optionalReal, SQLITE_INTEGER):
+                    let value = sqlite3_column_double(statement, index)
+                    guard value.isFinite else { throw RelationPlan.Failure.corrupt }
+                    row.append(.real(value))
+                case (.optionalInteger, SQLITE_NULL), (.optionalReal, SQLITE_NULL): row.append(.null)
+                case (.text, SQLITE_TEXT):
+                    guard let pointer = sqlite3_column_text(statement, index) else { throw RelationPlan.Failure.corrupt }
+                    // SQLite owns these bytes until the next step. Decode into an owned string first.
+                    let bytes = UnsafeBufferPointer(start: pointer, count: Int(sqlite3_column_bytes(statement, index)))
+                    guard !bytes.contains(0), let string = String(validating: bytes, as: UTF8.self) else {
+                        throw RelationPlan.Failure.corrupt
+                    }
+                    row.append(.text(string))
+                default: throw RelationPlan.Failure.corrupt
+                }
+            }
+            rows.append(row)
+        }
     }
 }

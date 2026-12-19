@@ -1,3 +1,4 @@
+import StorageKit
 import CloudflareDurableObjectStorageWire
 
 /// Retains a concrete Durable Object client and forwards its storage operations
@@ -6,6 +7,13 @@ public final class CloudflareDurableObjectStorageClientComposition:
     CloudflareDurableObjectStorageClient,
     Sendable
 {
+    private let rows: @Sendable (RelationPlan, StoragePartitionIdentity, Int64) async throws -> [[RelationPlan.Value]]
+
+    public func readRelation(_ plan: RelationPlan, in partition: StoragePartitionIdentity,
+                             version: Int64) async throws -> [[RelationPlan.Value]] {
+        try await rows(plan, partition, version)
+    }
+
     public let callExecution: CloudflareDurableObjectCallExecution
 
     private let readOperation:
@@ -34,6 +42,9 @@ public final class CloudflareDurableObjectStorageClientComposition:
         ) async throws -> StorageWireRangeSplitPointsResponse
 
     public init<Client: CloudflareDurableObjectStorageClient>(_ client: Client) {
+        self.rows = { plan, partition, version in
+            try await client.readRelation(plan, in: partition, version: version)
+        }
         self.callExecution = client.callExecution
         self.readOperation = { request in
             try await client.read(request)

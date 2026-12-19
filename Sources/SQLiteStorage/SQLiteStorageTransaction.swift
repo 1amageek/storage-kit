@@ -1239,3 +1239,20 @@ extension SQLiteStorageTransaction {
         )
     }
 }
+
+extension SQLiteStorageTransaction {
+    public func executeRelation(_ plan: RelationPlan) async throws -> [[RelationPlan.Value]] {
+        let operation: StorageOperation = plan.isMutation ? .write : .read
+        guard try admittedJournal(operation: operation) == nil else { throw RelationPlan.Failure.unsupported }
+        do {
+            let statements = try plan.compile(postgres: false)
+            if plan.isMutation { try mutationByteMeter.admit(statements) }
+            let writes = try takeWrites(operation: operation)
+            try await ensureBackendStarted()
+            return try await coordinator.executeRelation(rootIdentifier: rootIdentifier,
+                transactionIdentifier: identifier, writes: writes, statements: statements)
+        } catch {
+            throw recordFailure(error, operation: operation)
+        }
+    }
+}

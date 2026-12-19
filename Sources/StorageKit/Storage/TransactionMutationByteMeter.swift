@@ -202,3 +202,18 @@ public final class TransactionMutationByteMeter: Sendable {
         return Int.max
     }
 }
+
+extension TransactionMutationByteMeter {
+    package func admit(_ statements: [RelationPlan.Statement]) throws {
+        for statement in statements {
+            try consume(statement.text.utf8.count)
+            for argument in statement.arguments {
+                switch argument {
+                case .integer, .real: try consume(8)
+                case .text(let value): try consume(value.utf8.count)
+                case .null: try consume(1)
+                }
+            }
+        }
+    }
+}

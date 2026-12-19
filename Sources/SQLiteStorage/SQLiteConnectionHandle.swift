@@ -168,3 +168,12 @@ final class SQLiteConnectionHandle: Sendable {
         return connection
     }
 }
+
+extension SQLiteConnectionHandle {
+    func executeRelation(_ statement: RelationPlan.Statement) throws -> [[RelationPlan.Value]] {
+        try connection.withLock { storage in
+            let handle = try Self.unwrap(storage)
+            return try handle.executeRelation(statement)
+        }
+    }
+}

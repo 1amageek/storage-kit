@@ -759,3 +759,15 @@ actor SQLiteTransactionCoordinator {
         )
     }
 }
+
+extension SQLiteTransactionCoordinator {
+    func executeRelation(rootIdentifier: UInt64, transactionIdentifier: UInt64,
+                         writes: [SQLiteWriteOperation], statements: [RelationPlan.Statement]) async throws -> [[RelationPlan.Value]] {
+        try await ensureRoot(identifier: rootIdentifier)
+        try requireTopTransaction(rootIdentifier: rootIdentifier, transactionIdentifier: transactionIdentifier, operation: .execute)
+        try apply(writes)
+        var rows = [[RelationPlan.Value]]()
+        for statement in statements { rows = try connection.executeRelation(statement) }
+        return rows
+    }
+}

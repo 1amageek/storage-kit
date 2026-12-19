@@ -22,6 +22,8 @@ import DatabaseTypes
 /// `atomicOp` must be implemented by every backend. Backends that support
 /// versionstamp mutations materialize them with the transaction's commit version.
 public protocol TransactionAccess: TransactionReadAccess {
+    func executeRelation(_ plan: RelationPlan) async throws -> [[RelationPlan.Value]]
+
     /// Available only after its lifecycle owner selects checkpoint mode.
     var checkpoints: (any TransactionCheckpointAccess)? { get }
 
@@ -331,5 +333,11 @@ extension Transaction {
             "This storage backend does not support transaction checkpoints",
             operation: .beginTransaction
         )
+    }
+}
+
+extension TransactionAccess {
+    public func executeRelation(_ plan: RelationPlan) async throws -> [[RelationPlan.Value]] {
+        throw RelationPlan.Failure.unsupported
     }
 }

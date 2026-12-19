@@ -1592,3 +1592,23 @@ extension CloudflareDurableObjectStorageTransaction {
         )
     }
 }
+
+extension CloudflareDurableObjectStorageTransaction {
+    /// Only sealed projections admit this operation. A mutable transaction
+    /// must not read through unflushed writes or an active checkpoint.
+    public func executeRelation(_ plan: RelationPlan) async throws -> [[RelationPlan.Value]] {
+        guard !plan.isMutation, try journalForAccess(operation: .read) == nil else {
+            throw RelationPlan.Failure.unsupported
+        }
+        let version = try await getReadVersion()
+        try state.withLock { current in
+            try Self.ensureOpen(current.phase, operation: .read)
+            guard current.mutations.isEmpty else { throw RelationPlan.Failure.unsupported }
+        }
+        let rows = try await performHostCall(operation: .read) { [self] in
+            try await self.client.readRelation(plan, in: self.partitionIdentity, version: version)
+        }
+        try acceptReadVersion(version)
+        return rows
+    }
+}

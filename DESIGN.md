@@ -1,5 +1,13 @@
 # storage-kit
 
+> Physical relations and transaction execution for relational stores follow [Version 2](../SPEC.md). The earlier keyspace representation applies to ordered stores.
+
+A relational scope is registered by creation in the owning transaction.
+Store its complete partition and namespace once under binary equality.
+Reference the local integer identity from each record and index. An unknown
+scope cannot borrow another tenant's row or register itself on a read.
+Compound keys and child constraints always include that identity.
+
 ## Purpose and Scope
 
 `storage-kit` is the backend-neutral storage foundation of the Database

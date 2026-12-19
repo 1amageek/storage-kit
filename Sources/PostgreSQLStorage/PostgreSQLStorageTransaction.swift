@@ -2128,3 +2128,53 @@ extension PostgreSQLStorageTransaction {
         )
     }
 }
+
+extension PostgreSQLStorageTransaction {
+    public func executeRelation(_ plan: RelationPlan) async throws -> [[RelationPlan.Value]] {
+        let operation: StorageOperation = plan.isMutation ? .write : .read
+        try state.withLock { try Self.validateOpen($0.lifecycle, operation: operation) }
+        guard !isNested, try admittedJournal() == nil else { throw RelationPlan.Failure.unsupported }
+        do {
+            let statements = try plan.compile(postgres: true, partition: tableName)
+            if plan.isMutation { try mutationByteMeter.admit(statements) }
+            let connection = try await ensureConnection()
+            try await flushWriteBuffer(connection: connection)
+            var results = [[RelationPlan.Value]]()
+            for statement in statements {
+                try Task.checkCancellation()
+                var bindings = PostgresBindings()
+                for argument in statement.arguments {
+                    switch argument {
+                    case .null: bindings.appendNull()
+                    case .real(let value): bindings.append(value)
+                    case .integer(let value): bindings.append(value)
+                    case .text(let value): bindings.append(value)
+                    }
+                }
+                let query = PostgresQuery(unsafeSQL: statement.text, binds: bindings)
+                let rows = try await connection.query(query, logger: logger)
+                for try await row in rows {
+                    try Task.checkCancellation()
+                    guard results.count < statement.maximum else { throw RelationPlan.Failure.excessRows }
+                    var values = [RelationPlan.Value]()
+                    for (cell, column) in zip(row, statement.columns) {
+                        switch column {
+                        case .text: values.append(.text(try cell.decode(String.self)))
+                        case .optionalInteger where cell.bytes == nil, .optionalReal where cell.bytes == nil: values.append(.null)
+                        case .optionalReal:
+                            let value = try cell.decode(Double.self)
+                            guard value.isFinite else { throw RelationPlan.Failure.corrupt }
+                            values.append(.real(value))
+                        case .integer, .optionalInteger: values.append(.integer(try cell.decode(Int64.self)))
+                        }
+                    }
+                    guard values.count == statement.columns.count else { throw RelationPlan.Failure.corrupt }
+                    results.append(values)
+                }
+            }
+            return results
+        } catch {
+            throw markFailed(error, operation: operation)
+        }
+    }
+}

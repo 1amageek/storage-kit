@@ -270,3 +270,59 @@ public struct CloudflareDurableObjectStorageWireClient: CloudflareDurableObjectS
         }
     }
 }
+
+extension CloudflareDurableObjectStorageWireClient {
+    public func readRelation(_ plan: RelationPlan, in partition: StoragePartitionIdentity,
+                             version: Int64) async throws -> [[RelationPlan.Value]] {
+        guard !plan.isMutation, version >= 0, transport.callExecution == .synchronous else {
+            throw RelationPlan.Failure.unsupported
+        }
+        let statements = try plan.compile(postgres: false, covered: true)
+        guard statements.count == 1, let statement = statements.first, statement.maximum <= 4096,
+              statement.arguments.count <= 100, statement.text.utf8.count <= 81920 else {
+            throw RelationPlan.Failure.invalid
+        }
+        var writer = StorageWireWriter()
+        writer.writeUInt32(0x31515253)
+        try writer.writeString(partition.durableObjectName)
+        writer.writeInt64(version)
+        try writer.writeString(statement.text)
+        writer.writeUInt32(UInt32(statement.maximum))
+        writer.writeUInt32(UInt32(statement.arguments.count))
+        for argument in statement.arguments {
+            switch argument {
+            case .integer(let value): writer.writeUInt8(1); writer.writeInt64(value)
+            case .text(let value): writer.writeUInt8(2); try writer.writeString(value)
+            case .real(let value): writer.writeUInt8(3); writer.writeUInt64(value.bitPattern)
+            case .null: throw RelationPlan.Failure.invalid
+            }
+        }
+        let response = try await transport.send(ByteString(writer.bytes))
+        var reader = StorageWireReader(response)
+        guard try reader.readUInt32() == 0x31515253, try reader.readInt64() == version else {
+            throw RelationPlan.Failure.corrupt
+        }
+        let count = try reader.readUInt32()
+        guard count <= statement.maximum else { throw RelationPlan.Failure.excessRows }
+        var result = [[RelationPlan.Value]]()
+        for _ in 0..<count {
+            var row = [RelationPlan.Value]()
+            for column in statement.columns {
+                let tag = try reader.readUInt8()
+                switch (column, tag) {
+                case (.integer, 1), (.optionalInteger, 1): row.append(.integer(try reader.readInt64()))
+                case (.text, 2): row.append(.text(try reader.readString()))
+                case (.optionalReal, 3):
+                    let number = Double(bitPattern: try reader.readUInt64())
+                    guard number.isFinite else { throw RelationPlan.Failure.corrupt }
+                    row.append(.real(number))
+                case (.optionalReal, 0), (.optionalInteger, 0): row.append(.null)
+                default: throw RelationPlan.Failure.corrupt
+                }
+            }
+            result.append(row)
+        }
+        guard reader.remainingCount == 0 else { throw RelationPlan.Failure.corrupt }
+        return result
+    }
+}
