@@ -62,6 +62,7 @@ public struct RelationPlan: Sendable {
     }
     let spatial: Spatial?
     let offset: Int
+    public let work: RelationWork?
     public let scope: String
     public let table: Table
     public let action: Action
@@ -69,7 +70,8 @@ public struct RelationPlan: Sendable {
     public let matching: [Match]
     public let ownerKeys: [Int64]?
     public init(scope: String, table: Table, action: Action, filters: [Filter] = [], matching: [Match] = [], ownerKeys: [Int64]? = nil,
-                spatial: Spatial? = nil, offset: Int = 0) {
+                spatial: Spatial? = nil, offset: Int = 0, work: RelationWork? = nil) {
+        self.work = work
         self.spatial = spatial
         self.offset = offset
         self.scope = scope

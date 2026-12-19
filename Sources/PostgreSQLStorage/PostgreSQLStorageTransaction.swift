@@ -2131,6 +2131,8 @@ extension PostgreSQLStorageTransaction {
 
 extension PostgreSQLStorageTransaction {
     public func executeRelation(_ plan: RelationPlan) async throws -> [[RelationPlan.Value]] {
+        // A result limit cannot enforce a VM instruction allowance.
+        guard plan.work == nil else { throw RelationPlan.Failure.unsupported }
         let operation: StorageOperation = plan.isMutation ? .write : .read
         try state.withLock { try Self.validateOpen($0.lifecycle, operation: operation) }
         guard !isNested, try admittedJournal() == nil else { throw RelationPlan.Failure.unsupported }

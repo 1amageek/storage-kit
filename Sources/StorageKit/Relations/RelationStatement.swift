@@ -4,9 +4,22 @@ extension RelationPlan {
         package let arguments: [Value]
         package let columns: [Column]
         package let maximum: Int
+        package var work: RelationWork? = nil
     }
 
     package func compile(postgres: Bool, partition: String = "", covered: Bool = false) throws -> [Statement] {
+        try work?.charge(0)
+        let statements = try compileStatements(postgres: postgres, partition: partition, covered: covered)
+        guard let work else { return statements }
+        guard !isMutation else { throw Failure.invalid }
+        return statements.map { statement in
+            var measured = statement
+            measured.work = work
+            return measured
+        }
+    }
+
+    private func compileStatements(postgres: Bool, partition: String, covered: Bool) throws -> [Statement] {
         guard !scope.isEmpty, !scope.utf8.contains(0), !partition.utf8.contains(0),
               table.columns.first == .integer, table.columns.count <= 128,
               offset >= 0, !isMutation || (spatial == nil && offset == 0 && filters.isEmpty && matching.isEmpty && ownerKeys == nil) else { throw Failure.invalid }

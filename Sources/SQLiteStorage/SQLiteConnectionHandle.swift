@@ -171,9 +171,10 @@ final class SQLiteConnectionHandle: Sendable {
 
 extension SQLiteConnectionHandle {
     func executeRelation(_ statement: RelationPlan.Statement) throws -> [[RelationPlan.Value]] {
-        try connection.withLock { storage in
+        let deadline = statement.work.map { ContinuousClock.now.advanced(by: $0.remaining) }
+        return try connection.withLock { storage in
             let handle = try Self.unwrap(storage)
-            return try handle.executeRelation(statement)
+            return try handle.executeRelation(statement, deadline: deadline)
         }
     }
 }

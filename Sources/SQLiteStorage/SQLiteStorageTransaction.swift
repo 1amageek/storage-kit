@@ -1252,7 +1252,9 @@ extension SQLiteStorageTransaction {
             return try await coordinator.executeRelation(rootIdentifier: rootIdentifier,
                 transactionIdentifier: identifier, writes: writes, statements: statements)
         } catch {
-            throw recordFailure(error, operation: operation)
+            let failure = recordFailure(error, operation: operation)
+            if error is RelationWork.Failure || error is CancellationError { throw error }
+            throw failure
         }
     }
 }

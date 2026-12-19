@@ -45,7 +45,13 @@ final class SQLiteConnection {
             throw SQLiteErrorMapper.map(rc: rc, operation: .open, message: message)
         }
         self.db = opened
-        try execute("PRAGMA foreign_keys=ON")
+        do {
+            try SpatialFunctions.install(on: opened)
+            try execute("PRAGMA foreign_keys=ON")
+        } catch {
+            close()
+            throw error
+        }
     }
 
     /// Creates the KV table, enables WAL mode, and sets the busy timeout.
@@ -858,7 +864,26 @@ private enum SQLiteErrorMapper {
 }
 
 extension SQLiteConnection {
-    func executeRelation(_ plan: RelationPlan.Statement) throws -> [[RelationPlan.Value]] {
+    func executeRelation(_ plan: RelationPlan.Statement, deadline: ContinuousClock.Instant?) throws -> [[RelationPlan.Value]] {
+        guard let db else { throw StorageError.invalidOperation("Database closed") }
+        let progress = plan.columns.isEmpty ? nil : StatementProgress(work: plan.work, deadline: deadline)
+        try progress?.observe(db)
+        defer {
+            if let progress {
+                withExtendedLifetime(progress) { sqlite3_progress_handler(db, 0, nil, nil) }
+            }
+        }
+        do {
+            let rows = try completeRelation(plan, progress: progress)
+            try progress?.check()
+            return rows
+        } catch {
+            if let failure = progress?.failure { throw failure }
+            throw error
+        }
+    }
+
+    private func completeRelation(_ plan: RelationPlan.Statement, progress: StatementProgress?) throws -> [[RelationPlan.Value]] {
         let inserting = plan.text.hasPrefix("INSERT INTO storagekit_relation_")
         var statement: OpaquePointer? = inserting ? idleInserts.removeValue(forKey: plan.text) : nil
         var completed = false
@@ -889,6 +914,7 @@ extension SQLiteConnection {
         var rows = [[RelationPlan.Value]]()
         while true {
             try Task.checkCancellation()
+            try progress?.check()
             let status = sqlite3_step(statement)
             if status == SQLITE_DONE { completed = true; return rows }
             guard status == SQLITE_ROW else {

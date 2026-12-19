@@ -54,6 +54,7 @@ let package = Package(
                 "DESIGN.md",
                 "Directory/DESIGN.md",
                 "InMemory/DESIGN.md",
+                "Relations/SPEC.md",
                 "Storage/DESIGN.md",
                 "Tuple/DESIGN.md",
             ]
@@ -182,6 +183,7 @@ let package = Package(
         .testTarget(
             name: "SQLiteStorageTests",
             dependencies: [
+                "StorageKitSystemClock",
                 "SQLiteStorage",
                 "StorageKitConformance",
                 .product(name: "DatabaseTypes", package: "database-types"),

@@ -1,0 +1,97 @@
+import StorageKit
+import StorageKitSystemClock
+import Testing
+@testable import SQLiteStorage
+
+extension SQLiteConnection {
+    func executeRelation(_ plan: RelationPlan.Statement) throws -> [[RelationPlan.Value]] {
+        let deadline = plan.work.map { ContinuousClock.now.advanced(by: $0.remaining) }
+        return try executeRelation(plan, deadline: deadline)
+    }
+}
+
+@Suite struct RelationInterruptionTests {
+    private func catalog() throws -> SQLiteConnection {
+        let connection = try SQLiteConnection(path: ":memory:")
+        try connection.execute("CREATE TABLE storagekit_scopes(id INTEGER PRIMARY KEY, name TEXT UNIQUE)")
+        try connection.execute("INSERT INTO storagekit_scopes VALUES(1,'0:catalog')")
+        try connection.execute("CREATE TABLE storagekit_relation_71(scope INTEGER,c0 INTEGER,c1 REAL,c2 REAL,PRIMARY KEY(scope,c0)) WITHOUT ROWID")
+        try connection.execute("""
+            WITH RECURSIVE points(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM points WHERE n<50000)
+            INSERT INTO storagekit_relation_71 SELECT 1,n,(n%1000)/100.0,(n%700)/100.0 FROM points
+            """)
+        return connection
+    }
+    private func request(_ action: RelationPlan.Action) throws -> RelationPlan.Statement {
+        let table = RelationPlan.Table(71, columns: [.integer,.optionalReal,.optionalReal])
+        let plan = RelationPlan(scope: "catalog", table: table, action: action,
+                                spatial: .init(latitude: 1, longitude: 2, center: (4,3), radius: 1_000_000))
+        let statements = try plan.compile(postgres: false)
+        return try #require(statements.first)
+    }
+    @Test func aggregateAndNearest() throws {
+        let connection = try catalog()
+        defer { connection.close() }
+        let count = try request(.count)
+        let nearest = try request(.select(fields: [0], limit: 30))
+        for pass in 0..<4 {
+            let start = ContinuousClock.now
+            let total = try connection.executeRelation(count)
+            let rows = try connection.executeRelation(nearest)
+            print("Relation sample",pass, start.duration(to: .now), total, rows.count)
+            #expect(total == [[.integer(50000)]])
+            #expect(rows.count == 30)
+        }
+    }
+}
+
+extension RelationInterruptionTests {
+    @Test func limitsAndRecovery() throws {
+        let connection = try catalog()
+        defer { connection.close() }
+        let full = try request(.count)
+        for action in [RelationPlan.Action.count,.select(fields: [0], limit: 30)] {
+            var query = try request(action)
+            query.work = RelationWork(clock: SystemStorageClock(), maximumUnits: 8, timeoutMilliseconds: 30_000)
+            #expect(throws: RelationWork.Failure.exhausted) { try connection.executeRelation(query) }
+            #expect(query.work?.units == 8)
+            query.work = RelationWork(clock: SystemStorageClock(), maximumUnits: .max, timeoutMilliseconds: 1)
+            #expect(throws: RelationWork.Failure.deadline) { try connection.executeRelation(query) }
+            let result = try connection.executeRelation(full)
+            #expect(result == [[.integer(50000)]])
+        }
+    }
+
+    @Test func pageSharesOneDeadline() async throws {
+        let connection = try catalog()
+        defer { connection.close() }
+        let work = RelationWork(clock: SystemStorageClock(), maximumUnits: .max, timeoutMilliseconds: 250)
+        var count = try request(.count)
+        count.work = work
+        let total = try connection.executeRelation(count)
+        #expect(total == [[.integer(50000)]])
+        try await Task.sleep(for: .milliseconds(260))
+        var next = try request(.select(fields: [0], limit: 30))
+        next.work = work
+        #expect(throws: RelationWork.Failure.deadline) { try connection.executeRelation(next) }
+        next.work = nil
+        let rows = try connection.executeRelation(next)
+        #expect(rows.count == 30)
+    }
+
+    @Test func cancelDuringStep() async throws {
+        let allowance = RelationWork(clock: SystemStorageClock(), maximumUnits: .max, timeoutMilliseconds: 30_000)
+        let read = Task.detached {
+            let connection = try catalog()
+            defer { connection.close() }
+            var query = try request(.select(fields: [0], limit: 30))
+            query.work = allowance
+            return try connection.executeRelation(query)
+        }
+        let deadline = ContinuousClock.now.advanced(by: .seconds(2))
+        while allowance.units < 12 && ContinuousClock.now < deadline { await Task.yield() }
+        read.cancel()
+        await #expect(throws: CancellationError.self) { try await read.value }
+        #expect(allowance.units >= 12)
+    }
+}

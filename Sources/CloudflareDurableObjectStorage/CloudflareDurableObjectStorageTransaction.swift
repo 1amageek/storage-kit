@@ -1597,6 +1597,8 @@ extension CloudflareDurableObjectStorageTransaction {
     /// Only sealed projections admit this operation. A mutable transaction
     /// must not read through unflushed writes or an active checkpoint.
     public func executeRelation(_ plan: RelationPlan) async throws -> [[RelationPlan.Value]] {
+        // A result limit cannot enforce a VM instruction allowance.
+        guard plan.work == nil else { throw RelationPlan.Failure.unsupported }
         guard !plan.isMutation, try journalForAccess(operation: .read) == nil else {
             throw RelationPlan.Failure.unsupported
         }
