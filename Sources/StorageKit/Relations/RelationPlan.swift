@@ -18,7 +18,7 @@ public struct RelationPlan: Sendable {
             self.parent = parent
         }
     }
-    public enum Comparison: Sendable { case equal, atMost, atLeast, greater }
+    public enum Comparison: Sendable { case equal, atMost, atLeast, greater, less }
     public struct Filter: Sendable {
         let field: Int
         let comparison: Comparison
@@ -40,6 +40,8 @@ public struct RelationPlan: Sendable {
     public enum Action: Sendable {
         case create(unique: [Int], indexes: [[Int]])
         case insert([Value])
+        case replace([Value])
+        case remove(String)
         case count
         case select(fields: [Int], limit: Int)
     }
@@ -83,7 +85,7 @@ public struct RelationPlan: Sendable {
     }
     public var isMutation: Bool {
         switch action {
-        case .create, .insert: true
+        case .create, .insert, .replace, .remove: true
         case .count, .select: false
         }
     }

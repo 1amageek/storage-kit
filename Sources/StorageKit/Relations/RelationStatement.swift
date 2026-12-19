@@ -5,6 +5,9 @@ extension RelationPlan {
         package let columns: [Column]
         package let maximum: Int
         package var work: RelationWork? = nil
+        package var inputs: [String] = []
+        package var sortsByDistance = false
+        package var keyWindow: UInt64? = nil
     }
 
     package func compile(postgres: Bool, partition: String = "", covered: Bool = false) throws -> [Statement] {
@@ -21,10 +24,25 @@ extension RelationPlan {
 
     private func compileStatements(postgres: Bool, partition: String, covered: Bool) throws -> [Statement] {
         guard !scope.isEmpty, !scope.utf8.contains(0), !partition.utf8.contains(0),
-              table.columns.first == .integer, table.columns.count <= 128,
+              table.columns.first == .integer || table.columns.first == .text, table.columns.count <= 128,
               offset >= 0, !isMutation || (spatial == nil && offset == 0 && filters.isEmpty && matching.isEmpty && ownerKeys == nil) else { throw Failure.invalid }
         let namespace = String(partition.utf8.count) + ":" + partition + scope
-        let name = "storagekit_relation_\(table.number)"
+        let name: String
+        if table.columns.first == .text {
+            guard table.parent == nil, ownerKeys == nil, matching.isEmpty, spatial == nil,
+                  table.columns.count <= 32 else { throw Failure.invalid }
+            let signature = table.columns.map { column in
+                switch column {
+                case .text: "t"
+                case .integer: "i"
+                case .optionalInteger: "n"
+                case .optionalReal: "r"
+                }
+            }.joined()
+            name = "storagekit_rows_\(table.number)_" + signature
+        } else {
+            name = "storagekit_relation_\(table.number)"
+        }
         let integer = postgres ? "BIGINT" : "INTEGER"
         let text = postgres ? "TEXT COLLATE \"C\"" : "TEXT COLLATE BINARY"
         let keys = table.parent == nil ? "scope,c0" : "scope,c0,c1"
@@ -53,6 +71,7 @@ extension RelationPlan {
             case .atMost: op = "<="
             case .atLeast: op = ">="
             case .greater: op = ">"
+            case .less: op = "<"
             }
             guard filter.value != .null else { throw Failure.invalid }
             return try alias + "." + column + op + bind(filter.value, source.columns[filter.field])
@@ -91,15 +110,29 @@ extension RelationPlan {
                 Statement(text: admit, arguments: arguments, columns: [], maximum: 0)
             ]
             return setup + statements.map { Statement(text: $0, arguments: [], columns: [], maximum: 0) }
-        case .insert(let values):
+        case .remove(let id):
+            guard table.columns.first == .text, !id.isEmpty else { throw Failure.invalid }
+            let key = try scopeKey()
+            let identity = try bind(.text(id), .text)
+            return [Statement(text: "DELETE FROM \(name) WHERE scope=\(key) AND c0=\(identity)",
+                              arguments: arguments, columns: [], maximum: 0)]
+        case .insert(let values), .replace(let values):
             guard values.count == table.columns.count else { throw Failure.invalid }
             var slots = [try scopeKey()]
             for (value, type) in zip(values, table.columns) { slots.append(try bind(value, type)) }
-            return [Statement(text: "INSERT INTO \(name) VALUES(\(slots.joined(separator: ",")))",
+            var text = "INSERT INTO \(name) VALUES(\(slots.joined(separator: ",")))"
+            if case .replace = action {
+                guard table.columns.first == .text, values.count > 1 else { throw Failure.invalid }
+                let assignments = values.indices.dropFirst().map { "c\($0)=excluded.c\($0)" }
+                text += " ON CONFLICT(scope,c0) DO UPDATE SET " + assignments.joined(separator: ",")
+            }
+            return [Statement(text: text,
                               arguments: arguments, columns: [], maximum: 0)]
         case .count, .select:
             // A covered lookup is a mapping, not a SQL-ordered result. The
             // owner checks and assembles the page in the requested rank order.
+            let inputs = postgres && work != nil
+                ? [name] + matching.map { "storagekit_relation_\($0.table.number)" } : []
             let packed = covered && ownerKeys != nil
             var clauses = [String]()
             var source = name + " p"
@@ -187,7 +220,7 @@ extension RelationPlan {
                     if case .count = action, spatial.radius == nil {
                         // Ordering does not change an unbounded count.
                         let from = " FROM \(source) WHERE " + clauses.joined(separator: " AND ")
-                        return [Statement(text: "SELECT COUNT(*)" + from, arguments: arguments, columns: [.integer], maximum: 1)]
+                        return [Statement(text: "SELECT COUNT(*)" + from, arguments: arguments, columns: [.integer], maximum: 1, inputs: inputs)]
                     }
                     // The ranked page already defines the order. Only a radius
                     // predicate consumes center parameters on the covered path.
@@ -214,11 +247,17 @@ extension RelationPlan {
                     return [Statement(text: "SELECT " + list + from + " LIMIT \(limit)",
                                       arguments: arguments, columns: fields.map { table.columns[$0] }, maximum: limit)]
                 }
+                // The primary key already orders an exact range in this scope.
+                // A residual predicate may reject rows before LIMIT is filled.
+                let bounded = spatial == nil && matching.isEmpty && ownerKeys == nil &&
+                    filters.allSatisfy { $0.field == 0 }
+                let bound = bounded ? UInt64(offset) + UInt64(limit) : nil
                 let order = ordering
                 return [Statement(text: "SELECT " + list + from + " ORDER BY " + order + " LIMIT \(limit) OFFSET \(offset)",
-                                  arguments: arguments, columns: fields.map { table.columns[$0] }, maximum: limit)]
+                                  arguments: arguments, columns: fields.map { table.columns[$0] }, maximum: limit, inputs: inputs,
+                                  sortsByDistance: spatial?.center != nil, keyWindow: bound)]
             }
-            return [Statement(text: "SELECT COUNT(*)" + from, arguments: arguments, columns: [.integer], maximum: 1)]
+            return [Statement(text: "SELECT COUNT(*)" + from, arguments: arguments, columns: [.integer], maximum: 1, inputs: inputs)]
         }
     }
 }

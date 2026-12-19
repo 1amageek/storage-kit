@@ -6,8 +6,10 @@ returns an error and no partial page. Backend-specific units and timeout
 precision must be reported explicitly. Unsupported enforcement must fail
 before issuing the query.
 
-SQLite uses virtual machine progress at 64 instruction intervals during
-prepare and step, plus a cancellation/deadline check at every returned row
+SQLite uses virtual machine progress during prepare and step. Precharge one
+64-instruction unit for small allowances, or a block of 16 units for reads
+with at least 256 remaining units. Never start the next block without a
+reservation. Check cancellation and deadline at each block, every returned row
 and completion. Its registered callback context is retained by the executing
 stack frame under the connection's serialized owner. The pointer borrows that
 context until handler removal on all exits, before releasing the owner.
@@ -21,3 +23,27 @@ same spherical formula inside the statement. Install the required deterministic
 functions on each such handle before use. SQLite owns each function context
 and its fixed-arity arguments for the synchronous callback only. No application
 state or pointer is retained. A failed installation fails connection startup.
+
+### Identity and value semantics
+
+A scalar authority has a non-null text identity at column zero. A distinct
+table namespace includes the ordered physical shape and uses only fixed
+column codes. Bind the store, resolved item prefix and logical schema as a
+scope. Every replacement or removal identifies exactly one (scope, id).
+Use a constraint-checked insert for creates. An update must preserve identity.
+All SQL values, including identity and scope, are bound parameters.
+A continuation compares the last binary-collated text identity in SQL.
+
+PostgreSQL work units bound logical inputs, not engine instructions. A
+transaction snapshot admits the statement only after probing each referenced
+scope up to the remaining allowance plus one row. Charge additional sort work
+per owner row per doubling of the input. Reject a moving snapshot. Apply the
+remaining absolute deadline as a transaction-local statement timeout, never
+extending an existing shorter timeout. Restore on success, abort on failure.
+The input bounds do not measure physical page reads or PostgreSQL VM steps.
+
+A single primary-key range without residual predicates visits a bounded
+logical window. Charge only the offset and limit plus statement admission.
+It requires neither a scope probe nor sorting. Charge the ordering allowance
+only for a computed distance order. Test the first window and continuation
+under an allowance smaller than the number of stored rows.

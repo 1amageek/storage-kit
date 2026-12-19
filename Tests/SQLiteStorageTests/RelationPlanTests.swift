@@ -72,3 +72,44 @@ import Testing
         }
     }
 }
+
+extension RelationPlanTests {
+    @Test func scalarScopesKeepShapesAndIdentifiersSeparate() async throws {
+        let engine = try SQLiteStorageEngine(configuration: .inMemory)
+        defer { await engine.waitUntilShutdown() }
+        let item = RelationPlan.Table(1, columns: [.text, .text, .integer])
+        let place = RelationPlan.Table(1, columns: [.text, .integer])
+        try await engine.withTransaction { transaction in
+            for partition in ["west", "east"] {
+                let tables = partition == "west" ? [item, place] : [place, item]
+                for table in tables {
+                    let scope = partition + (table.columns.count == 2 ? "/places" : "/items")
+                    _ = try await transaction.executeRelation(.init(scope: scope, table: table,
+                        action: .create(unique: [], indexes: [])))
+                    let value: RelationPlan.Value = .integer(partition == "west" ? 10 : 20)
+                    let row: [RelationPlan.Value] = table.columns.count == 2
+                        ? [.text("a"), value] : [.text("a"), .text(partition), value]
+                    _ = try await transaction.executeRelation(.init(scope: scope, table: table, action: .insert(row)))
+                }
+            }
+            _ = try await transaction.executeRelation(.init(scope: "east/places", table: place, action: .remove("a")))
+            _ = try await transaction.executeRelation(.init(scope: "west/items", table: item,
+                action: .replace([.text("a"), .text("changed"), .integer(30)])))
+        }
+        try await engine.withTransaction { transaction in
+            for partition in ["west", "east"] {
+                let items = try await transaction.executeRelation(.init(scope: partition + "/items", table: item,
+                    action: .select(fields: [1,2], limit: 10)))
+                let places = try await transaction.executeRelation(.init(scope: partition + "/places", table: place,
+                    action: .select(fields: [1], limit: 10)))
+                if partition == "west" {
+                    #expect(items == [[.text("changed"), .integer(30)]])
+                    #expect(places == [[.integer(10)]])
+                } else {
+                    #expect(items == [[.text("east"), .integer(20)]])
+                    #expect(places.isEmpty)
+                }
+            }
+        }
+    }
+}

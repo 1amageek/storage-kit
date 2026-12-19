@@ -192,6 +192,7 @@ let package = Package(
         .testTarget(
             name: "PostgreSQLStorageTests",
             dependencies: [
+                "StorageKitSystemClock",
                 "PostgreSQLStorage",
                 "StorageKitConformance",
                 .product(name: "DatabaseTypes", package: "database-types"),

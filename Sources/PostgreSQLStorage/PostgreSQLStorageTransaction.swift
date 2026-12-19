@@ -2131,8 +2131,6 @@ extension PostgreSQLStorageTransaction {
 
 extension PostgreSQLStorageTransaction {
     public func executeRelation(_ plan: RelationPlan) async throws -> [[RelationPlan.Value]] {
-        // A result limit cannot enforce a VM instruction allowance.
-        guard plan.work == nil else { throw RelationPlan.Failure.unsupported }
         let operation: StorageOperation = plan.isMutation ? .write : .read
         try state.withLock { try Self.validateOpen($0.lifecycle, operation: operation) }
         guard !isNested, try admittedJournal() == nil else { throw RelationPlan.Failure.unsupported }
@@ -2144,6 +2142,8 @@ extension PostgreSQLStorageTransaction {
             var results = [[RelationPlan.Value]]()
             for statement in statements {
                 try Task.checkCancellation()
+                let allowance = statement.work.map { RelationAdmission(connection: connection, logger: logger, work: $0) }
+                let previous = try await allowance?.admit(statement)
                 var bindings = PostgresBindings()
                 for argument in statement.arguments {
                     switch argument {
@@ -2173,10 +2173,17 @@ extension PostgreSQLStorageTransaction {
                     guard values.count == statement.columns.count else { throw RelationPlan.Failure.corrupt }
                     results.append(values)
                 }
+                if let allowance, let previous { try await allowance.finish(previous) }
             }
             return results
         } catch {
-            throw markFailed(error, operation: operation)
+            let failure = markFailed(error, operation: operation)
+            if error is RelationWork.Failure { throw error }
+            if plan.work != nil, let server = error as? PSQLError, server.serverInfo?[.sqlState] == "57014" {
+                try Task.checkCancellation()
+                throw RelationWork.Failure.deadline
+            }
+            throw failure
         }
     }
 }

@@ -1,3 +1,4 @@
+import StorageKitSystemClock
 import DatabaseTypes
 import Testing
 import Foundation
@@ -103,6 +104,48 @@ struct PostgreSQLStorageTests {
             #expect(records == [[.text(name)]])
             let outside = try await transaction.executeRelation(.init(scope: scope + ".outside", table: parent, action: .count))
             #expect(outside == [[.integer(0)]])
+        }
+        let directory = RelationPlan.Table(45, columns: [.text, .integer])
+        try await engine.withTransaction { transaction in
+            _ = try await transaction.executeRelation(.init(scope: scope, table: directory,
+                action: .create(unique: [], indexes: [])))
+            for id in 1000..<1300 {
+                _ = try await transaction.executeRelation(.init(scope: scope, table: directory,
+                    action: .insert([.text(String(id)), .integer(Int64(id))])))
+            }
+        }
+        try await engine.withTransaction { transaction in
+            for after in [999, 1029] {
+                let filters: [RelationPlan.Filter] = after == 999 ? [] : [.init(0, .greater, .text(String(after)))]
+                let budget = RelationWork(clock: SystemStorageClock(), maximumUnits: 32, timeoutMilliseconds: 10_000)
+                let page = try await transaction.executeRelation(.init(scope: scope, table: directory,
+                    action: .select(fields: [1], limit: 31), filters: filters, work: budget))
+                #expect(page.count == 31)
+                #expect(page.first == [.integer(Int64(after + 1))])
+                #expect(budget.units == 32)
+            }
+        }
+        let order = RelationPlan.Spatial(latitude: 1, longitude: 2, center: (0, 180))
+        let clock = SystemStorageClock()
+        for limit in [1, 6] {
+            let allowance = RelationWork(clock: clock, maximumUnits: UInt64(limit), timeoutMilliseconds: 10_000)
+            do {
+                try await engine.withTransaction { transaction in
+                    let action: RelationPlan.Action = limit == 1 ? .count : .select(fields: [0], limit: 1)
+                    _ = try await transaction.executeRelation(.init(scope: scope, table: locations,
+                        action: action, spatial: order, work: allowance))
+                }
+                Issue.record("Expected bounded spatial work to be rejected")
+            } catch RelationWork.Failure.exhausted {}
+        }
+        let remaining = RelationWork(clock: clock, maximumUnits: 100, timeoutMilliseconds: 10_000)
+        try await engine.withTransaction { transaction in
+            let count = try await transaction.executeRelation(.init(scope: scope, table: locations,
+                action: .count, spatial: order, work: remaining))
+            #expect(count == [[.integer(4)]])
+            let first = try await transaction.executeRelation(.init(scope: scope, table: locations,
+                action: .select(fields: [0], limit: 1), spatial: order, work: remaining))
+            #expect(first == [[.integer(1)]])
         }
         try await engine.withTransaction { transaction in
             _ = try await transaction.executeRelation(.init(scope: "other", table: parent, action: .create(unique: [], indexes: [])))
