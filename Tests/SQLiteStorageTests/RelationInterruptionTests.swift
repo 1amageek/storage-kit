@@ -32,13 +32,17 @@ extension SQLiteConnection {
     @Test func aggregateAndNearest() throws {
         let connection = try catalog()
         defer { connection.close() }
-        let count = try request(.count)
-        let nearest = try request(.select(fields: [0], limit: 30))
+        var count = try request(.count)
+        var nearest = try request(.select(fields: [0], limit: 30))
         for pass in 0..<4 {
+            let budget = RelationWork(clock: SystemStorageClock(), maximumUnits: 1_000_000, timeoutMilliseconds: 30_000)
+            count.work = budget
+            nearest.work = budget
             let start = ContinuousClock.now
             let total = try connection.executeRelation(count)
             let rows = try connection.executeRelation(nearest)
-            print("Relation sample",pass, start.duration(to: .now), total, rows.count)
+            print("Relation sample",pass, start.duration(to: .now), total, rows.count, budget.units)
+            #expect(budget.units > 50_000)
             #expect(total == [[.integer(50000)]])
             #expect(rows.count == 30)
         }
@@ -89,9 +93,9 @@ extension RelationInterruptionTests {
             return try connection.executeRelation(query)
         }
         let deadline = ContinuousClock.now.advanced(by: .seconds(2))
-        while allowance.units < 12 && ContinuousClock.now < deadline { await Task.yield() }
+        while allowance.units < 48 && ContinuousClock.now < deadline { await Task.yield() }
         read.cancel()
         await #expect(throws: CancellationError.self) { try await read.value }
-        #expect(allowance.units >= 12)
+        #expect(allowance.units >= 48)
     }
 }
