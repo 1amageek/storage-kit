@@ -19,10 +19,19 @@ public enum OrderedLeaves {
 
     private static func partition(_ input: String, bulk: Bool = false, adding: Bool = false) -> String {
         // Retain the last ordered pair as the searchable upper fence.
-        let width = bulk ? "60" : "(SELECT CASE WHEN n<=60 THEN 60 ELSE (n+1)/2 END FROM (SELECT coalesce(sum(json_array_length(entries)),0)" + (adding ? "+1" : "-1") + " AS n FROM leaf_edit))"
+        let group:String
+        if adding {
+            // A full fence splits at its previous 30th key. The inserted
+            // row joins either half, so both stay within 30...31 entries.
+            let pivot = "SELECT json_extract(entries,'$[29][0]'),json_extract(entries,'$[29][1]') FROM leaf_edit WHERE json_array_length(entries)=60"
+            group = "coalesce((a,b)>("+pivot+"),0)"
+        } else {
+            let width = bulk ? "60" : "(SELECT CASE WHEN n<=60 THEN 60 ELSE (n+1)/2 END FROM (SELECT sum(json_array_length(entries))-1 AS n FROM leaf_edit))"
+            group = "(row_number() OVER (ORDER BY a,b)-1)/"+width
+        }
         return "SELECT json_extract(entries,'$[#-1][0]'),json_extract(entries,'$[#-1][1]'),entries,packed FROM (" +
         "SELECT json_group_array(json_array(a,b) ORDER BY a,b) AS entries,group_concat(hex(a)||'!'||hex(b),',' ORDER BY a,b) AS packed FROM (" +
-        "SELECT a,b,(row_number() OVER (ORDER BY a,b)-1)/" + width + " AS bucket FROM (" + input +
+        "SELECT a,b," + group + " AS bucket FROM (" + input +
         ")) GROUP BY bucket)"
     }
 
