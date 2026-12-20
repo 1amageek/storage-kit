@@ -9,8 +9,43 @@ public enum OrderedLeaves {
 
     // All text fields are non-empty and contain no NUL. Encode with hex
     // before concatenation so commas and punctuation are unambiguous.
-    public static var page: String {
-        "SELECT packed FROM key_leaves WHERE (upper_order,upper_id)>(?1,?2) ORDER BY upper_order,upper_id LIMIT 2"
+    public static func page(limit: Int) -> String {
+        precondition((1...30).contains(limit))
+        // The outer loop is an indexed, ordered two-fence seek. Enumerate
+        // literal positions in SQLite's VALUES order and validate the
+        // strict order again when decoding the bounded wire value.
+        return """
+        SELECT group_concat(hex(a)||'!'||hex(b),',') AS packed FROM (
+          SELECT json_extract(entries,'$['||pos||'][0]') AS a,
+                 json_extract(entries,'$['||pos||'][1]') AS b
+          FROM (SELECT entries FROM key_leaves WHERE (upper_order,upper_id)>(?1,?2)
+                ORDER BY upper_order,upper_id LIMIT 2)
+          CROSS JOIN (SELECT column1 AS pos FROM (VALUES \(positions)))
+          WHERE pos<json_array_length(entries) AND (a,b)>(?1,?2)
+          LIMIT \(limit)
+        ) HAVING count(*)>0
+        """
+    }
+
+    private static var positions: String {
+        (0..<60).map { "(" + String($0) + ")" }.joined(separator: ",")
+    }
+
+    /// Relational source for evaluating predicates within the storage engine.
+    /// Fences are identified by (a,b), independently of their physical slots.
+    public static var windows: String {
+        let slots = (0..<batchWidth).map { "(" + String($0) + ")" }.joined(separator: ",")
+        return """
+        SELECT json_extract(data,'$['||ix||'][0]') AS a,
+               json_extract(data,'$['||ix||'][1]') AS b,
+               jsonb_extract(data,'$['||ix||'][2]') AS items
+        FROM window_pages CROSS JOIN (SELECT column1 AS ix FROM (VALUES \(slots)))
+        WHERE json_type(data,'$['||ix||']')='array'
+        """
+    }
+
+    public static var windowPositions: String {
+        "(SELECT column1 AS pos FROM (VALUES " + positions + "))"
     }
 
     public static var populate: String {
@@ -82,19 +117,20 @@ extension OrderedLeaves {
     }
 
     public static func unpack(_ leaves: [String], after cursor: (String,String)?, limit: Int) throws(Failure) -> [[String]] {
-        guard (1...30).contains(limit), leaves.count <= 2 else { throw .invalidIndex }
+        guard (1...30).contains(limit), leaves.count <= 1 else { throw .invalidIndex }
         var result = [[String]]()
         for leaf in leaves {
+            guard !leaf.isEmpty else { throw .invalidIndex }
             for entry in Array(leaf.utf8).split(separator: 44,omittingEmptySubsequences: false) {
                 guard let separator = entry.firstIndex(of: 33) else { throw .invalidIndex }
                 let order = try decode(entry[..<separator])
                 let id = try decode(entry[(separator+1)...])
-                if let (a,b) = cursor {
-                    if order.utf8.lexicographicallyPrecedes(a.utf8) { continue }
-                    if a.utf8.elementsEqual(order.utf8), !b.utf8.lexicographicallyPrecedes(id.utf8) { continue }
+                if let (a,b) = result.last.map({ ($0[1],$0[0]) }) ?? cursor {
+                    if order.utf8.lexicographicallyPrecedes(a.utf8) { throw .invalidIndex }
+                    if a.utf8.elementsEqual(order.utf8), !b.utf8.lexicographicallyPrecedes(id.utf8) { throw .invalidIndex }
                 }
+                guard result.count < limit else { throw .invalidIndex }
                 result.append([id,order])
-                if result.count == limit { return result }
             }
         }
         return result

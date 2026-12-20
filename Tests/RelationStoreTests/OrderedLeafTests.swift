@@ -23,12 +23,12 @@ import Testing
         guard case .integer(let n) = row.first else { throw RelationStore.Failure.invalid }
         #expect((30...60).contains(n))
     }
-    let page = try db.rows(OrderedLeaves.page,[.text(""),.text("")],limit: 2)
-    #expect(page.count == 2)
+    let page = try db.rows(OrderedLeaves.page(limit:30),[.text(""),.text("")],limit: 2)
+    #expect(page.count == 1)
 }
 
 @Test func strictByteOrderAndDamagedEntry() throws {
-    let result = try OrderedLeaves.unpack(["61!21,61!2C,62!41"],after: ("a","!"),limit: 2)
+    let result = try OrderedLeaves.unpack(["61!2C,62!41"],after: ("a","!"),limit: 2)
     #expect(result == [[",","a"],["A","b"]])
     #expect(throws: OrderedLeaves.Failure.self) {
         try OrderedLeaves.unpack(["FF!2C"],after: nil,limit: 2)
@@ -43,7 +43,7 @@ import Testing
     let count = try db.rows("SELECT count(*) FROM key_leaves",limit: 1)
     #expect(count == [[.integer(2)]])
     try db.perform("INSERT INTO members VALUES('000','one')")
-    let rows = try db.rows(OrderedLeaves.page,[.text("one"),.text("028")],limit:2)
+    let rows = try db.rows(OrderedLeaves.page(limit:30),[.text("one"),.text("028")],limit:2)
     let values = try rows.map { row in
         guard case .text(let value) = row.first else { throw RelationStore.Failure.invalid }
         return value
@@ -66,4 +66,35 @@ import Testing
     #expect(values == [[.integer(1)]])
     try db.perform("DELETE FROM window_leaves")
     #expect(try db.rows("SELECT page FROM window_pages",limit:1).isEmpty)
+}
+
+@Test func storageReturnsOnlyRequestedKeys() throws {
+    let db = try RelationStore(path: ":memory:")
+    try db.perform("CREATE TABLE members(id TEXT PRIMARY KEY,ordering TEXT NOT NULL)")
+    try db.perform("WITH RECURSIVE r(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM r WHERE i<150) INSERT INTO members SELECT printf('%03d',i),'one' FROM r")
+    for sql in OrderedLeaves.tables + [OrderedLeaves.populate] { try db.perform(sql) }
+    let rows = try db.rows(OrderedLeaves.page(limit:30),[.text("one"),.text("048")],limit:2)
+    let wire = try rows.map { row in
+        guard case .text(let text) = row[0] else { throw RelationStore.Failure.invalid }
+        return text
+    }
+    #expect(wire.reduce(0) { $0 + $1.split(separator:",").count } == 30)
+    #expect(try OrderedLeaves.unpack(wire,after:nil,limit:30).map { $0[0] } == (49...78).map { "0"+String($0) })
+}
+
+
+@Test func storageRespectsShortPagesAndRejectsOverdelivery() throws {
+    let db = try RelationStore(path: ":memory:")
+    try db.perform("CREATE TABLE members(id TEXT PRIMARY KEY,ordering TEXT NOT NULL)")
+    try db.perform("INSERT INTO members VALUES('a','1'),('b','1'),('c','1')")
+    for sql in OrderedLeaves.tables + [OrderedLeaves.populate] { try db.perform(sql) }
+    let page = try db.rows(OrderedLeaves.page(limit:1),[.text("1"),.text("a")],limit:1)
+    #expect(page == [[.text("31!62")]])
+    #expect(try db.rows(OrderedLeaves.page(limit:1),[.text("1"),.text("c")],limit:1).isEmpty)
+    #expect(throws: OrderedLeaves.Failure.self) {
+        try OrderedLeaves.unpack(["31!61,31!62"],after:nil,limit:1)
+    }
+    #expect(throws: OrderedLeaves.Failure.self) {
+        try OrderedLeaves.unpack(["31!61"],after:("1","a"),limit:1)
+    }
 }

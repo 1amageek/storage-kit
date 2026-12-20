@@ -174,3 +174,8 @@ live fence has a stable integer slot, independent of order. Reuse freed
 slots before allocating a new one. Remove empty batches. Never walk an
 ancestor chain or renumber subsequent items. Check the scan cost on
 the actual metered backend, including the cost of maintaining batches.
+
+The SQL cursor predicate and caller limit apply before encoding the returned
+key pairs. The physical two-leaf seek is private. Test a continuation inside
+a full leaf and across a split, including the number of keys in the wire value.
+Expose packed window facts only as a SQL source for relational operations.
