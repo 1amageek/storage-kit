@@ -119,3 +119,45 @@ func shiftedReadsKeepEveryOriginalChild(at position: Int) throws {
     #expect(sqlite3_column_int(statement,2) == 39_980)
     #expect(sqlite3_stmt_status(statement,SQLITE_STMTSTATUS_VM_STEP,0) < 100_000)
 }
+
+@Test func rangeIncludesUnversionedKeysWhenRevisionsCrossTheirSortPosition() throws {
+    var handle: OpaquePointer?
+    try #require(sqlite3_open(":memory:", &handle) == SQLITE_OK)
+    let db = try #require(handle)
+    defer { sqlite3_close(db) }
+    func execute(_ sql: String) throws {
+        let code = sqlite3_exec(db,sql,nil,nil,nil)
+        try #require(code == SQLITE_OK, "\(String(cString:sqlite3_errmsg(db)))")
+    }
+    typealias Store = PublicationStorage
+    let keys = Store.StableKeys(source:"parent_",prefix:"latest_",prior:"6162",current:"6165",
+        instruction:"",requiresDecoding:true,windows:[])
+    let directory = Store.KeyDirectory(leaves:[
+        .init(table:"parent_changes",namespace:"6162",descriptor:.init()),
+        .init(table:"root_storagekit_kv",namespace:"6161",descriptor:.init())
+    ])
+    var blocks = Store.AddressRuns()
+    blocks.append(table:"parent_changes",ordinal:1,shift:0)
+    let mount = try directory.mount(keys,width:30,blocks:blocks)
+    try execute("""
+        CREATE TABLE root_storagekit_kv(key BLOB PRIMARY KEY,value BLOB);
+        INSERT INTO root_storagekit_kv VALUES(X'616101',X'01'),(X'6163',X'02'),(X'616102',X'03');
+        CREATE TABLE publication_blocks(scope TEXT,block INTEGER,records BLOB);
+        """)
+    for sql in directory.storage(keys) { try execute(sql) }
+    try execute("""
+        INSERT INTO publication_edits VALUES(X'616201',1,'parent_changes',X'04'),
+          (X'616201',3,'discarded_changes',X'05');
+        INSERT INTO latest_changes VALUES(X'616502',X'');
+        CREATE TABLE assertions(ok INTEGER NOT NULL CHECK(ok=1));
+        """)
+    let range = mount.window.replacingOccurrences(of:"?1",with:"X'6163'").replacingOccurrences(of:"?2",with:"X'616503'")
+    try execute("""
+        INSERT INTO assertions SELECT group_concat(hex(key)||':'||hex(value) ORDER BY key)='6163:02,616501:04'
+        FROM (\(range)) WHERE key>=X'6163' AND key<X'616503';
+        """)
+    for (key,expected) in [("6163","02"),("616501","04"),("616502",""),("616201","")] {
+        let point = mount.point.replacingOccurrences(of:"?1",with:"X'\(key)'")
+        try execute("INSERT INTO assertions SELECT hex((\(point)))='\(expected)'")
+    }
+}

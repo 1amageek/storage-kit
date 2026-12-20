@@ -115,22 +115,25 @@ extension PublicationStorage {
             CASE WHEN k.key<\(current) OR k.key>=\(upper) OR length(k.tag)=0 THEN k.payload
             ELSE CAST(k.tag|| CASE WHEN substr(k.key,\(end),4)=X'6964733A' THEN X'53494431'||\(ids) ELSE X'' END || k.payload AS BLOB) END
             """
-            let family = keys.current.dropLast(130)
-            let point = "SELECT \(body) AS value FROM (SELECT ?1 AS key,* FROM (\(matched))) k WHERE length(k.payload)>0 AND (substr(?1,1,\(family.count/2))!=X'\(family)' OR substr(?1,1,\(end-1))=\(current))"
-            // Restrict each physical source before choosing a winner.
-            // Outside the versioned family keys retain their original bytes.
+            let point = """
+            SELECT \(body) AS value FROM (SELECT ?1 AS key,* FROM (\(matched))) k
+             WHERE length(k.payload)>0 AND substr(?1,1,\(end-1)) NOT IN (\(parent),\(stable))
+            """
+            // A non-versioned control key can sort between the physical
+            // namespace and the visible namespace. Seek both disjoint sets
+            // before ranking, translating only the versioned interval.
             func interval(_ key: String, _ namespace: String) -> String {
-                func translate(_ bound: String) -> String {
-                    """
-                    CASE WHEN substr(\(bound),1,\(end-1))=\(current)
-                      THEN CAST(\(namespace)||substr(\(bound),\(end)) AS BLOB)
-                      WHEN substr(\(bound),1,\(family.count/2))=X'\(family)'
-                      THEN CASE WHEN \(bound)<\(current) THEN \(namespace)
-                           ELSE CAST(\(namespace)||X'FF' AS BLOB) END
-                      ELSE \(bound) END
-                    """
-                }
-                return " AND \(key)>=\(translate("?1")) AND \(key)<\(translate("?2"))"
+                """
+                 AND (
+                   (\(key)>=?1 AND \(key)<?2 AND substr(\(key),1,\(end-1))<>\(namespace)
+                     AND (?1<\(current) OR ?2>\(upper)))
+                   OR
+                   (\(key)>=CASE WHEN ?1<\(current) THEN \(namespace)
+                      ELSE CAST(\(namespace)||substr(?1,\(end)) AS BLOB) END
+                    AND \(key)<CASE WHEN ?2>=\(upper) THEN CAST(\(namespace)||X'FF' AS BLOB)
+                      ELSE CAST(\(namespace)||substr(?2,\(end)) AS BLOB) END
+                    AND ?1<\(upper) AND ?2>\(current)))
+                """
             }
             func snapshot(bounded: Bool) -> String {
                 let edits = bounded ? interval("e.key",stable) : ""
