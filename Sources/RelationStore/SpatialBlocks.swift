@@ -78,6 +78,6 @@ public enum SpatialBlocks {
 
     /// Include the first block straddling the high end, but no later blocks.
     public static func range(south:String,north:String) -> String {
-        "spatial_blocks WHERE north BETWEEN ("+band(south)+") AND coalesce((SELECT min(north) FROM spatial_blocks WHERE north>=("+band(north)+")),91)"
+        "spatial_blocks WHERE north BETWEEN ("+band(south)+") AND coalesce((SELECT min(north) FROM spatial_blocks WHERE north>("+band(north)+")),91)"
     }
 }

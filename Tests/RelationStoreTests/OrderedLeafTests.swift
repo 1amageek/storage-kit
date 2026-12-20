@@ -138,6 +138,8 @@ import Testing
     SELECT json_array(printf('%04d',n),'g',0,-0.9+n/2000.0,CASE n%2 WHEN 1 THEN -160 ELSE 160 END,0,2,1,'z') AS point FROM seq
     """
     try db.perform(SpatialBlocks.populate(from:source))
+    let band = SpatialBlocks.range(south:"-1",north:"-0.01")
+    #expect(try db.rows("SELECT sum(json_array_length(points)) FROM "+band,limit:1) == [[.integer(1080)]])
     let result = try db.rows("SELECT summary->>2,summary->>3 FROM spatial_blocks ORDER BY north",limit:2)
     #expect(result == [[.integer(-160),.integer(-160)],[.integer(160),.integer(160)]])
 }
