@@ -146,3 +146,10 @@ relation and key overlays to bounded transactions for the existing SQLite
 owner. Only authenticated frame execution can mutate a generation.
 The read wire remains read-only. Test real SQLite, interrupted cursors,
 retained blocks, deleted tails, continuation and changed-range boundaries.
+
+## Current relations
+
+A schema owns permanent strict tables and indexes within one SQLite owner.
+Use bound values and a single write transaction. Admission and revision
+checks precede visible changes. A failed batch rolls back dependent changes
+and head together. Immutable publication overlays are migration inputs only.

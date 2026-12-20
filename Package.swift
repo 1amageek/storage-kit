@@ -5,6 +5,7 @@ let package = Package(
     name: "storage-kit",
     platforms: [.macOS(.v15), .iOS(.v18)],
     products: [
+        .library(name: "RelationStore", targets: ["RelationStore"]),
         .library(name: "StoragePublication", targets: ["StoragePublication"]),
         .library(name: "StorageKit", targets: ["StorageKit"]),
         .library(name: "StorageKitSystemClock", targets: ["StorageKitSystemClock"]),
@@ -40,6 +41,8 @@ let package = Package(
         .package(url: "https://github.com/vapor/postgres-nio.git", from: "1.25.0"),
     ],
     targets: [
+        .target(name: "RelationStore", dependencies: ["SQLiteLibrary"]),
+        .testTarget(name: "RelationStoreTests", dependencies: ["RelationStore"]),
         .target(name: "StoragePublication", dependencies: ["SQLiteLibrary"]),
         .testTarget(name: "StoragePublicationTests", dependencies: ["StoragePublication", "SQLiteLibrary"]),
         .target(
