@@ -8,18 +8,18 @@ public enum SpatialBlocks {
         [
             """
             CREATE TABLE spatial_blocks(north REAL,east REAL,fence TEXT,points TEXT NOT NULL
-              CHECK(json_array_length(points)<=601),PRIMARY KEY(north,east,fence)) STRICT, WITHOUT ROWID
+              CHECK(json_array_length(points)<=601),summary TEXT,PRIMARY KEY(north,east,fence)) STRICT, WITHOUT ROWID
             """,
             """
             CREATE TRIGGER split_points AFTER UPDATE OF points ON spatial_blocks
             WHEN json_array_length(NEW.points)>600 BEGIN
               INSERT INTO spatial_blocks
               SELECT json_extract(batch,'$[#-1][3]'),json_extract(batch,'$[#-1][4]'),
-                     json_extract(batch,'$[#-1][0]'),batch FROM (
+                     json_extract(batch,'$[#-1][0]'),batch,NULL FROM (
                 SELECT json_group_array(json(value)) AS batch FROM (
                   SELECT value FROM json_each(NEW.points)
                   ORDER BY value->>3,value->>4,value->>0 LIMIT 300));
-              UPDATE spatial_blocks SET points=(
+              UPDATE spatial_blocks SET summary=NULL,points=(
                 SELECT json_group_array(json(value)) FROM (
                   SELECT value FROM json_each(NEW.points)
                   ORDER BY value->>3,value->>4,value->>0 LIMIT -1 OFFSET 300))
@@ -37,11 +37,14 @@ public enum SpatialBlocks {
           SELECT point,row_number() OVER(ORDER BY point->>3,point->>4,point->>0) AS n
           FROM (\(records)) WHERE point->>3 IS NOT NULL
         ), batches AS (
-          SELECT (n-1)/540 AS bucket,json_group_array(json(point) ORDER BY n) AS batch FROM ranked GROUP BY 1
+          SELECT (n-1)/540 AS bucket,json_group_array(json(point) ORDER BY n) AS batch,
+                 json_array(min(point->>3),max(point->>3),min(point->>4),max(point->>4),
+                            max(point->>5),min(point->>6),max(point->>7),count(*)) AS summary
+          FROM ranked GROUP BY 1
         )
-        SELECT batch->>'$[#-1][3]',batch->>'$[#-1][4]',batch->>'$[#-1][0]',batch
+        SELECT batch->>'$[#-1][3]',batch->>'$[#-1][4]',batch->>'$[#-1][0]',batch,summary
         FROM batches WHERE bucket<(SELECT max(bucket) FROM batches)
-        UNION ALL SELECT 91,181,'',coalesce((SELECT batch FROM batches ORDER BY bucket DESC LIMIT 1),'[]')
+        UNION ALL SELECT 91,181,'',coalesce((SELECT batch FROM batches ORDER BY bucket DESC LIMIT 1),'[]'),(SELECT summary FROM batches ORDER BY bucket DESC LIMIT 1)
         """
     }
 
@@ -51,7 +54,7 @@ public enum SpatialBlocks {
     }
 
     public static func insert(key:String, point:String) -> String {
-        "UPDATE spatial_blocks SET points=json_insert(points,'$[#]',json("+point+")) WHERE " + owner(key) +
+        "UPDATE spatial_blocks SET summary=NULL,points=json_insert(points,'$[#]',json("+point+")) WHERE " + owner(key) +
         "; SELECT CASE WHEN changes()!=1 THEN RAISE(ABORT,'missing spatial owner') END;"
     }
 
@@ -61,7 +64,7 @@ public enum SpatialBlocks {
 
     public static func remove(key:String, id:String) -> String {
         """
-        UPDATE spatial_blocks SET points=json_remove(points,coalesce((
+        UPDATE spatial_blocks SET summary=NULL,points=json_remove(points,coalesce((
           SELECT '$['||pos||']' FROM \(positions) WHERE pos<json_array_length(points) AND json_extract(points,'$['||pos||'][0]')=\(id)
         ),RAISE(ABORT,'missing point'))) WHERE \(owner(key));
         SELECT CASE WHEN changes()!=1 THEN RAISE(ABORT,'missing spatial owner') END;

@@ -117,3 +117,15 @@ import Testing
     #expect(try db.rows(query,limit:1) == [[.integer(289)]])
     #expect(try db.rows("SELECT sum(json_array_length(points)) FROM spatial_blocks",limit:1) == [[.integer(1239)]])
 }
+
+@Test func aMovedBoundaryCannotReuseTheOldSpatialExtent() throws {
+    let db = try RelationStore(path:":memory:")
+    for sql in SpatialBlocks.schema { try db.perform(sql) }
+    try db.perform(SpatialBlocks.populate(from:"SELECT json_array('p','g',1,40,120,1,2,1,'x') AS point"))
+    #expect(try db.rows("SELECT summary FROM spatial_blocks",limit:1) == [[.text("[40,40,120,120,1,2,1,1]")]])
+    try db.perform("CREATE TABLE additions(id TEXT)")
+    let insert = SpatialBlocks.insert(key:"60,100,NEW.id",point:"json_array(NEW.id,'g',1,60,100,1,2,1,'y')")
+    try db.perform("CREATE TRIGGER add_point AFTER INSERT ON additions BEGIN "+insert+" END")
+    try db.perform("INSERT INTO additions VALUES('q')")
+    #expect(try db.rows("SELECT summary,json_array_length(points) FROM spatial_blocks",limit:1) == [[.null,.integer(2)]])
+}
