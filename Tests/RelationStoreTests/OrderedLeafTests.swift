@@ -98,3 +98,22 @@ import Testing
         try OrderedLeaves.unpack(["31!61"],after:("1","a"),limit:1)
     }
 }
+
+@Test func spatialIndexSeeksANarrowBand() throws {
+    let db = try RelationStore(path:":memory:")
+    for sql in SpatialBlocks.schema { try db.perform(sql) }
+    try db.perform(SpatialBlocks.populate(from:"SELECT null AS point WHERE 0"))
+    try db.perform("CREATE TABLE points(id TEXT PRIMARY KEY,lat REAL)")
+    let add = SpatialBlocks.insert(key:"NEW.lat,0,NEW.id",point:"json_array(NEW.id,'',0,NEW.lat,0)")
+    let remove = SpatialBlocks.remove(key:"OLD.lat,0,OLD.id",id:"OLD.id")
+    try db.perform("CREATE TRIGGER add_point AFTER INSERT ON points BEGIN "+add+" END")
+    try db.perform("CREATE TRIGGER drop_point AFTER DELETE ON points BEGIN "+remove+" END")
+    try db.perform("WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<1250) INSERT INTO points SELECT printf('%05d',n),n/10.0-70 FROM seq")
+    try db.perform("DELETE FROM points WHERE lat BETWEEN 0 AND 1")
+    let range = SpatialBlocks.range(south:"0",north:"3")
+    let query = "SELECT sum(json_array_length(points)) FROM "+range
+    let plan = try db.rows("EXPLAIN QUERY PLAN "+query,limit:12)
+    #expect(String(describing:plan).contains("SEARCH spatial_blocks USING PRIMARY KEY"))
+    #expect(try db.rows(query,limit:1) == [[.integer(289)]])
+    #expect(try db.rows("SELECT sum(json_array_length(points)) FROM spatial_blocks",limit:1) == [[.integer(1239)]])
+}

@@ -1,0 +1,75 @@
+/// Each record is [id, category, flag, latitude, longitude, first, last,
+/// interval count, ordering]. The ordered upper fence survives deletions.
+/// The sentinel owns the remaining coordinate space, including an empty tree.
+public enum SpatialBlocks {
+    public static let capacity = 600
+
+    public static var schema: [String] {
+        [
+            """
+            CREATE TABLE spatial_blocks(north REAL,east REAL,fence TEXT,points TEXT NOT NULL
+              CHECK(json_array_length(points)<=601),PRIMARY KEY(north,east,fence)) STRICT, WITHOUT ROWID
+            """,
+            """
+            CREATE TRIGGER split_points AFTER UPDATE OF points ON spatial_blocks
+            WHEN json_array_length(NEW.points)>600 BEGIN
+              INSERT INTO spatial_blocks
+              SELECT json_extract(batch,'$[#-1][3]'),json_extract(batch,'$[#-1][4]'),
+                     json_extract(batch,'$[#-1][0]'),batch FROM (
+                SELECT json_group_array(json(value)) AS batch FROM (
+                  SELECT value FROM json_each(NEW.points)
+                  ORDER BY value->>3,value->>4,value->>0 LIMIT 300));
+              UPDATE spatial_blocks SET points=(
+                SELECT json_group_array(json(value)) FROM (
+                  SELECT value FROM json_each(NEW.points)
+                  ORDER BY value->>3,value->>4,value->>0 LIMIT -1 OFFSET 300))
+              WHERE (north,east,fence)=(NEW.north,NEW.east,NEW.fence);
+            END
+            """
+        ]
+    }
+
+    /// Run before enabling the edit triggers, inside the install transaction.
+    public static func populate(from records: String) -> String {
+        """
+        INSERT INTO spatial_blocks
+        WITH ranked AS (
+          SELECT point,row_number() OVER(ORDER BY point->>3,point->>4,point->>0) AS n
+          FROM (\(records)) WHERE point->>3 IS NOT NULL
+        ), batches AS (
+          SELECT (n-1)/540 AS bucket,json_group_array(json(point) ORDER BY n) AS batch FROM ranked GROUP BY 1
+        )
+        SELECT batch->>'$[#-1][3]',batch->>'$[#-1][4]',batch->>'$[#-1][0]',batch
+        FROM batches WHERE bucket<(SELECT max(bucket) FROM batches)
+        UNION ALL SELECT 91,181,'',coalesce((SELECT batch FROM batches ORDER BY bucket DESC LIMIT 1),'[]')
+        """
+    }
+
+    private static func owner(_ key: String) -> String {
+        "(north,east,fence)=(SELECT north,east,fence FROM spatial_blocks WHERE (north,east,fence)>=( " +
+        key + ") ORDER BY north,east,fence LIMIT 1)"
+    }
+
+    public static func insert(key:String, point:String) -> String {
+        "UPDATE spatial_blocks SET points=json_insert(points,'$[#]',json("+point+")) WHERE " + owner(key) +
+        "; SELECT CASE WHEN changes()!=1 THEN RAISE(ABORT,'missing spatial owner') END;"
+    }
+
+    public static var positions: String {
+        "(SELECT column1 AS pos FROM (VALUES " + (0..<capacity).map { "(" + String($0) + ")" }.joined(separator:",") + "))"
+    }
+
+    public static func remove(key:String, id:String) -> String {
+        """
+        UPDATE spatial_blocks SET points=json_remove(points,coalesce((
+          SELECT '$['||pos||']' FROM \(positions) WHERE pos<json_array_length(points) AND json_extract(points,'$['||pos||'][0]')=\(id)
+        ),RAISE(ABORT,'missing point'))) WHERE \(owner(key));
+        SELECT CASE WHEN changes()!=1 THEN RAISE(ABORT,'missing spatial owner') END;
+        """
+    }
+
+    /// Include the first block straddling the high end, but no later blocks.
+    public static func range(south:String,north:String) -> String {
+        "spatial_blocks WHERE north BETWEEN ("+south+") AND coalesce((SELECT min(north) FROM spatial_blocks WHERE north>=("+north+")),91)"
+    }
+}

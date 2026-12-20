@@ -179,3 +179,10 @@ The SQL cursor predicate and caller limit apply before encoding the returned
 key pairs. The physical two-leaf seek is private. Test a continuation inside
 a full leaf and across a split, including the number of keys in the wire value.
 Expose packed window facts only as a SQL source for relational operations.
+
+### Spatial access
+SQLite owns the ordered geographic fences. A point belongs to the first inclusive
+upper fence in coordinate and identity order. The last fence covers the world.
+A full block splits into two adjacent blocks preserving the original upper bound.
+An overlap seek includes the block containing the upper endpoint. A missing
+owner fails the enclosing transaction. No mutable process-side index is used.
