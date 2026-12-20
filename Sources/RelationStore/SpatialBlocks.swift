@@ -21,13 +21,11 @@ public enum SpatialBlocks {
               INSERT INTO spatial_blocks
               SELECT \(band("json_extract(batch,'$[#-1][3]')")),json_extract(batch,'$[#-1][4]'),
                      json_extract(batch,'$[#-1][0]'),batch,NULL FROM (
-                SELECT json_group_array(jsonb_extract(data,'$['||pos||']')) AS batch
-                FROM (SELECT jsonb(NEW.points) AS data LIMIT -1 OFFSET 0)
-                CROSS JOIN \(positions) WHERE pos<300);
+                SELECT (SELECT json_group_array(jsonb_extract(data,'$['||pos||']')) FROM \(positions) WHERE pos<300) AS batch
+                FROM (SELECT jsonb(NEW.points) AS data LIMIT -1 OFFSET 0));
               UPDATE spatial_blocks SET summary=NULL,points=(
-                SELECT json_group_array(jsonb_extract(data,'$['||(pos+300)||']'))
-                FROM (SELECT jsonb(NEW.points) AS data LIMIT -1 OFFSET 0)
-                CROSS JOIN \(positions) WHERE pos<=300)
+                SELECT (SELECT json_group_array(jsonb_extract(data,'$['||(pos+300)||']')) FROM \(positions) WHERE pos<=300)
+                FROM (SELECT jsonb(NEW.points) AS data LIMIT -1 OFFSET 0))
               WHERE (north,east,fence)=(NEW.north,NEW.east,NEW.fence);
             END
             """
@@ -73,11 +71,11 @@ public enum SpatialBlocks {
             WHEN n=0 OR \(existing("#-1"))<\(key) THEN json_insert(points,'$[#]',json(item))
             WHEN \(key)<\(existing("0")) THEN '['||item||','||substr(points,2)
             ELSE (
-              SELECT json_group_array(CASE WHEN pos=atIndex THEN jsonb(item)
+              SELECT (SELECT json_group_array(CASE WHEN pos=atIndex THEN jsonb(item)
                   ELSE jsonb_extract(data,'$['||(pos-(pos>atIndex))||']') END)
+                FROM \(ordinals(capacity+1)) WHERE pos<=n)
               FROM (SELECT (SELECT count(*) FROM \(positions) WHERE pos<n AND \(prior)<\(key)) AS atIndex
-                    LIMIT -1 OFFSET 0)
-              CROSS JOIN \(ordinals(capacity+1)) WHERE pos<=n)
+                    LIMIT -1 OFFSET 0))
             END
           FROM (SELECT jsonb(points) AS data,json_array_length(points) AS n,json(\(point)) AS item LIMIT -1 OFFSET 0)
         ) WHERE \(owner(latitude,longitude,id));
