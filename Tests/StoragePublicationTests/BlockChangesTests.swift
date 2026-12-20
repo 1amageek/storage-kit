@@ -12,3 +12,20 @@ import Testing
     #expect(throws: BlockChanges.Failure.self) { try BlockChanges(sourceCount:10,positions:[0,0]) }
     #expect(throws: BlockChanges.Failure.self) { try BlockChanges(sourceCount:10,positions:[10]) }
 }
+
+@Test(arguments: [0, 25_000, 50_000])
+func insertionTouchesOnePhysicalBlock(at rank: Int) throws {
+    var positions = (0..<50_000).map(Optional.some)
+    positions.insert(nil, at: rank)
+    let delta = try BlockChanges(sourceCount: 50_000, positions: positions)
+    let count = delta.changed.count
+    #expect(count == 1)
+}
+
+@Test func repeatedFrontInsertionDoesNotRewritePreviousPages() throws {
+    for count in 50_000..<50_008 {
+        let delta = try BlockChanges(sourceCount: count, positions: [nil] + (0..<count).map(Optional.some))
+        let writes = delta.changed.count
+        #expect(writes == 1)
+    }
+}

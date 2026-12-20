@@ -2,16 +2,21 @@ extension PublicationStorage {
     /// Preserve the layout consumed by RelationStatement. A shifted member
     /// borrows its sealed child value by prior slot, never by its new rank.
     static func prepareBlocks(_ changes: BlockChanges, source: String, prefix: String, old: String, new: String,
-                              parents: RelationDelta, children: [Int:String], counts: [Int:Int],
+                              directory: CoverDirectory, parents: RelationDelta, children: [Int:String], counts: [Int:Int],
                               emit: (Frame) throws -> Void) throws {
         guard let intervals = children[2], let terms = children[3] else { throw Failure.invalidStore }
         let cover = "storagekit_relation_101_cover"
         let destination = prefix + cover + "_changes"
-        let whole = changes.retained.map(String.init).joined(separator:",")
+        var groups = [ClosedRange<Int>]()
+        for block in changes.retained {
+            if let last = groups.last, last.upperBound+1 == block { groups[groups.count-1] = last.lowerBound...block }
+            else { groups.append(block...block) }
+        }
+        let whole = groups.map { "block BETWEEN \($0.lowerBound) AND \($0.upperBound)" }.joined(separator:" OR ")
         let base = source + cover
-        let union = whole.isEmpty ? "" : """
+        let union = whole.isEmpty || directory.usesPhysicalOwners ? "" : """
          UNION ALL SELECT '\(new)',block,records,children FROM \(base)
-         WHERE scope='\(old)' AND block IN (\(whole))
+         WHERE scope='\(old)' AND (\(whole))
         """
         var definitions = [
             """
@@ -19,21 +24,21 @@ extension PublicationStorage {
             records BLOB NOT NULL,children BLOB NOT NULL,PRIMARY KEY(scope,block),
             CHECK(length(records)+length(children)<1900000)) STRICT, WITHOUT ROWID
             """,
-            "CREATE VIEW \(prefix)\(cover) AS SELECT * FROM \(destination)" + union
+            "CREATE VIEW \(prefix)\(cover) AS SELECT * FROM \(destination)" + union + directory.projection
         ]
         for block in changes.changed {
             let lower = block * 256
             let end = min(lower + 256, changes.positions.count)
             let ranks = lower..<end
-            let oldSlots = changes.positions[ranks].map { $0.map(String.init) ?? "null" }.joined(separator:",")
+            let oldSlots = directory.slots[ranks].map { $0.map { String($0.1) } ?? "null" }.joined(separator:",")
             let prior = "json_extract('[\(oldSlots)]','$['||(p.c0%256)||']')"
+            let child = directory.child(in:ranks,at:prior)
             let insert = """
             INSERT INTO \(destination)
             SELECT '\(new)',\(block),
             jsonb_group_array(jsonb_array(p.c0,p.c1,p.c2,p.c3,p.c4,p.c5,p.c6) ORDER BY p.c0),
             jsonb_group_array(CASE WHEN \(prior) IS NOT NULL THEN
-                (SELECT jsonb_extract(b.children,'$['||((\(prior))%256)||']')
-                 FROM \(base) b WHERE b.scope='\(old)' AND b.block=(\(prior))/256)
+                \(child)
               ELSE jsonb_object(
                 '102',(SELECT jsonb_group_array(jsonb_array(d.c2,d.c3) ORDER BY d.c1)
                   FROM \(intervals) d WHERE d.scope=p.scope AND d.c0=p.c0),

@@ -39,3 +39,36 @@ import Testing
     #expect(rejected)
     #expect(execute(recount) == SQLITE_OK)
 }
+
+@Test(arguments:[0,25_000,50_000])
+func shiftedReadsKeepEveryOriginalChild(at position: Int) throws {
+    var handle: OpaquePointer?
+    try #require(sqlite3_open(":memory:", &handle) == SQLITE_OK)
+    let db = try #require(handle)
+    defer { sqlite3_close(db) }
+    func run(_ sql: String) throws {
+        let rc = sqlite3_exec(db,sql,nil,nil,nil)
+        try #require(rc == SQLITE_OK, "\(String(cString:sqlite3_errmsg(db)))")
+    }
+    try run("""
+        CREATE TABLE pages(scope TEXT, block INTEGER, records BLOB, children BLOB, PRIMARY KEY(scope,block)) WITHOUT ROWID;
+        WITH RECURSIVE r(n) AS (VALUES(0) UNION ALL SELECT n+1 FROM r WHERE n<49999)
+        INSERT INTO pages SELECT 'old',n/256,jsonb_group_array(jsonb_array(n,'id-'||n) ORDER BY n),
+        jsonb_group_array(jsonb_object('member',n) ORDER BY n) FROM r GROUP BY n/256;
+        CREATE TABLE checks(ok INTEGER CHECK(ok=1));
+        """)
+    var order = (0..<50_000).map(Optional.some)
+    order.insert(nil, at: position)
+    let plan = try BlockChanges(sourceCount:50_000,positions:order)
+    let body = plan.projection(table:"pages",old:"old",new:"new")
+    try run("CREATE VIEW borrowed AS SELECT * FROM pages WHERE 0 " + body)
+    let lower = min(50_001,(position/256+1)*256)
+    try run("""
+        INSERT INTO checks SELECT count(*)=\(50_001-lower) AND
+            count(DISTINCT p.block*256+j.key)=\(50_001-lower) AND
+            count(*) FILTER(WHERE j.value->>0=p.block*256+j.key AND
+            j.value->>1='id-'||(p.block*256+j.key-1) AND
+            json_extract(p.children,'$['||j.key||'].member')=p.block*256+j.key-1)=\(50_001-lower)
+            FROM borrowed p,json_each(p.records) j;
+        """)
+}

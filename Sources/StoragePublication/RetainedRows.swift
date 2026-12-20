@@ -12,6 +12,7 @@ extension PublicationStorage {
         var last: Int64
         var position: Int64
 
+        var owner: String = ""
         var bounds: String { "[\(start),\(first),\(end),\(last),\(shift)]" }
     }
 
@@ -22,6 +23,10 @@ extension PublicationStorage {
         let source: String
         let destination: String
         var runs = [RetainedRun]()
+
+        var previous = AddressRuns()
+        var addresses = AddressRuns()
+        var inserted: Int64 = 0
 
         var comparison: String {
             let ordinal = parent ? "0" : "b.c1"
@@ -41,20 +46,25 @@ extension PublicationStorage {
             """
         }
 
-        mutating func retain(_ row: OpaquePointer, rank: Int64) -> Bool {
+        mutating func retain(_ row: OpaquePointer, rank: Int64) throws -> Bool {
             let index = sqlite3_column_count(row) - 3
-            guard sqlite3_column_type(row,index) == SQLITE_INTEGER else { return false }
-            let prior = sqlite3_column_int64(row,index)
+            guard sqlite3_column_type(row,index) == SQLITE_INTEGER else {
+                inserted += 1
+                addresses.append(table:destination,ordinal:inserted,shift:0)
+                return false
+            }
+            let (owner,position,offset) = try previous.address(at:sqlite3_column_int64(row,index+2), fallback:source+table)
+            let prior = sqlite3_column_int64(row,index)-offset
             let ordinal = sqlite3_column_int64(row,index+1)
-            let position = sqlite3_column_int64(row,index+2)
             let shift = rank - prior
-            if let last = runs.last, last.position + 1 == position, last.shift == shift {
+            addresses.append(table:owner,ordinal:position,shift:shift)
+            if let last = runs.last, last.owner == owner, last.position + 1 == position, last.shift == shift {
                 let i = runs.count - 1
                 runs[i].end = prior
                 runs[i].last = ordinal
                 runs[i].position = position
             } else {
-                runs.append(RetainedRun(start:prior,first:ordinal,shift:shift,end:prior,last:ordinal,position:position))
+                runs.append(RetainedRun(start:prior,first:ordinal,shift:shift,end:prior,last:ordinal,position:position,owner:owner))
             }
             return true
         }
@@ -64,26 +74,32 @@ extension PublicationStorage {
         func rows(forParent: Bool = false, within window: Range<Int>? = nil) -> String {
             // Restrict original keys before applying the rank offset. Testing
             // only the translated rank would visit all prior parents per block.
-            let ranges = runs.compactMap { run -> String? in
-                guard let window else { return run.bounds }
-                var clipped = run
-                clipped.start = max(run.start,Int64(window.lowerBound)-run.shift)
-                clipped.end = min(run.end,Int64(window.upperBound)-1-run.shift)
-                return clipped.start <= clipped.end ? clipped.bounds : nil
-            }.joined(separator:",")
-            let projected = columns.split(separator:",").map { "b." + $0 }.joined(separator:",")
-            let bounds = parent ? "" : """
-            AND (b.c0>r.value->>0 OR b.c1>=r.value->>1)
-            AND (b.c0<r.value->>2 OR b.c1<=r.value->>3)
-            """
-            let seek = forParent ? "AND p.c0 BETWEEN (r.value->>0)+(r.value->>4) AND (r.value->>2)+(r.value->>4) AND b.c0=p.c0-(r.value->>4)" : "AND b.c0 BETWEEN (r.value->>0) AND (r.value->>2)"
-            return """
-            SELECT * FROM \(destination) \(forParent ? "WHERE scope=p.scope AND c0=p.c0" : "")
-            UNION ALL SELECT b.scope,b.c0+(r.value->>4) AS c0,\(projected)
-            FROM json_each('[\(ranges)]') r CROSS JOIN \(source)\(table) b
-            WHERE b.scope=1
-            \(bounds) \(seek)
-            """
+            var statement = "SELECT * FROM \(destination) \(forParent ? "WHERE scope=p.scope AND c0=p.c0" : "")"
+            let groups = Dictionary(grouping:runs,by:{ $0.owner.isEmpty ? source+table : $0.owner })
+            for owner in groups.keys.sorted() {
+                let ranges = groups[owner,default:[]].compactMap { run -> String? in
+                    guard let window else { return run.bounds }
+                    var clipped = run
+                    clipped.start = max(run.start,Int64(window.lowerBound)-run.shift)
+                    clipped.end = min(run.end,Int64(window.upperBound)-1-run.shift)
+                    return clipped.start <= clipped.end ? clipped.bounds : nil
+                }.joined(separator:",")
+                let projected = columns.split(separator:",").map { "b." + $0 }.joined(separator:",")
+                let bounds = parent ? "" : """
+                AND (b.c0>r.value->>0 OR b.c1>=r.value->>1)
+                AND (b.c0<r.value->>2 OR b.c1<=r.value->>3)
+                """
+                let seek = forParent ? "AND p.c0 BETWEEN (r.value->>0)+(r.value->>4) AND (r.value->>2)+(r.value->>4) AND b.c0=p.c0-(r.value->>4)" : "AND b.c0 BETWEEN (r.value->>0) AND (r.value->>2)"
+                if ranges.isEmpty { continue }
+                statement += """
+
+                UNION ALL SELECT b.scope,b.c0+(r.value->>4) AS c0,\(projected)
+                FROM json_each('[\(ranges)]') r CROSS JOIN \(owner) b
+                WHERE b.scope=1
+                \(bounds) \(seek)
+                """
+            }
+            return statement
         }
     }
 

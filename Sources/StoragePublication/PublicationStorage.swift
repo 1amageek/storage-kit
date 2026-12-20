@@ -31,6 +31,7 @@ public enum PublicationStorage {
     public static func prepare(base: URL, file: URL, baseline: String, baselineDigest: String, revision: String,
         source: String, prefix: String, total: Int, postingFamily: String, pointFamily: String,
         incremental: Bool,
+        projection: ([Member], [Member]) throws -> KeyProjection,
         placement: ([Member], [Member], Set<String>) throws -> BlockChanges,
         emit: (Frame) throws -> Void) throws -> Mount {
         for label in [baseline, baselineDigest, revision, source, prefix, postingFamily, pointFamily] {
@@ -62,6 +63,22 @@ public enum PublicationStorage {
                 }
             }
         }
+        func members(_ store: String) throws -> [Member] {
+            var result = [Member]()
+            try scan("""
+                SELECT p.c0,p.c1,
+                (SELECT count(*) FROM \(store).storagekit_relation_102 c WHERE c.scope=p.scope AND c.c0=p.c0)
+                +(SELECT count(*) FROM \(store).storagekit_relation_103 c WHERE c.scope=p.scope AND c.c0=p.c0)
+                FROM \(store).storagekit_relation_101 p WHERE p.scope=1 ORDER BY p.c0
+                """) { row in
+                guard sqlite3_column_int64(row,0) == result.count else { throw Failure.invalidStore }
+                result.append(Member(id:String(cString:sqlite3_column_text(row,1)),
+                                     children:Int(sqlite3_column_int64(row,2))))
+            }
+            return result
+        }
+        let previous = incremental ? try members("previous") : []
+        let target = try members("main")
         var excluded = [String]()
         try scan("""
             WITH old AS (SELECT p.key k, t.key IS NULL removed FROM previous.kv_store p
@@ -74,37 +91,68 @@ public enum PublicationStorage {
             excluded.append("k.key NOT BETWEEN X'\(lower)' AND X'\(upper)'")
         }
         let retained = excluded.isEmpty ? "1" : excluded.joined(separator:" AND ")
-        let pageKey = "instr(t.key,CAST('\(revision)|' AS BLOB))"
-        let suffixOffset = revision.utf8.count + 1
-        // Scope names dominate the high-cardinality postings. Date nodes,
-        // geographic cells, rank blocks and common filters stay direct so
-        // the hot query path does not pay a second lookup for each probe.
-        let eligible = "instr(t.key,CAST('\(revision)|\(postingFamily)' AS BLOB))>0 AND length(t.value)<=4096 AND length(t.key)<=512"
-        let originalKey = "unhex(replace(hex(t.key),hex('\(revision)|'),hex('\(baseline)|')))"
-        var pages: PostingPages?
+        var pages: StableKeys?
+        var transformation: KeyProjection?
+        func hex(_ bytes: Data) -> String {
+            bytes.map { String(format:"%02X",$0) }.joined()
+        }
+        var layers = KeyDirectory()
+        var flat: (views:[String], point:String)?
+        var directory = [String:AddressRuns]()
+        var inherited = [String:AddressRuns]()
         if incremental {
-            try scan("""
-              SELECT DISTINCT hex(substr(t.key,1,\(pageKey)-1)) FROM main.kv_store t
-              JOIN previous.kv_store b ON b.key=\(originalKey) WHERE \(eligible)
-              """) { row in
-                guard pages == nil else { throw Failure.invalidStore }
+            let parentFile = base.deletingLastPathComponent().appendingPathComponent("reader.json")
+            let hasParent: Bool
+            if FileManager.default.fileExists(atPath:parentFile.path) {
+                let settings = try JSONDecoder().decode([String:String].self,from:Data(contentsOf:parentFile))
+                hasParent = settings["owner"] == source
+                if hasParent {
+                    guard let data = settings["addressRuns"] else { throw Failure.invalidStore }
+                    guard let owners = settings["keyDirectory"] else { throw Failure.invalidStore }
+                    layers = try JSONDecoder().decode(KeyDirectory.self,from:Data(owners.utf8))
+                    guard !layers.leaves.isEmpty else { throw Failure.invalidStore }
+                    inherited = try JSONDecoder().decode([String:AddressRuns].self,from:Data(data.utf8))
+                    for entry in inherited.values.flatMap(\.runs) {
+                        guard entry.table.range(of:"^pub_[0-9a-f]{64}_storagekit_relation_10[123](_cover)?(_changes)?$",options:.regularExpression) != nil else {
+                            throw Failure.invalidStore
+                        }
+                    }
+                }
+            } else { hasParent = false }
+            let rule = try projection(previous,target)
+            let pattern = hex(Data((revision+"|").utf8))
+            try scan("SELECT hex(substr(key,1,instr(key,X'\(pattern)')-1)) FROM main.kv_store WHERE instr(key,X'\(pattern)')>0 LIMIT 1") { row in
                 let stem = String(cString:sqlite3_column_text(row,0))
-                pages = PostingPages(revision:revision, prefix:prefix, source:source, previous:baseline, stem:"'\(stem)'")
+                let old = stem + hex(Data((baseline+"|").utf8))
+                let new = stem + pattern
+                pages = StableKeys(source:source,prefix:prefix,prior:old,current:new,instruction:hex(rule.descriptor), requiresDecoding:hasParent || !rule.windows.isEmpty, windows:rule.windows)
+                transformation = rule
             }
+            guard let keys = pages else { throw Failure.invalidStore }
+            layers = try layers.extending(keys,exclusions:excluded,projection:rule)
+            if hasParent { flat = layers.mount(keys,width:rule.width) }
         }
         let direct = prefix + (pages == nil ? "storagekit_kv" : "storagekit_direct")
-        let schema = [
+        let visible = pages.map { " WHERE CASE WHEN key>=X'\($0.current)' AND key<X'\($0.current)FF' THEN length(value)>0 ELSE 1 END" } ?? ""
+        let root = layers.leaves.last.map { String($0.table.dropLast("storagekit_kv".count)) } ?? source
+        var schema = [
             "CREATE TABLE \(delta)(key BLOB PRIMARY KEY,value BLOB NOT NULL) WITHOUT ROWID",
+            "CREATE TABLE \(prefix)storagekit_metadata(key TEXT PRIMARY KEY,value TEXT NOT NULL) WITHOUT ROWID",
+            "INSERT INTO \(prefix)storagekit_metadata SELECT key,value FROM \(source)storagekit_metadata WHERE key NOT IN ('verifiedPublication','coveredPublication','postingPages')",
+            "CREATE VIEW \(prefix)storagekit_conflicts AS SELECT * FROM \(root)storagekit_conflicts",
+            "CREATE VIEW \(prefix)storagekit_conflict_versions AS SELECT * FROM \(root)storagekit_conflict_versions"
+        ]
+        if let flat {
+            schema += flat.views
+        } else {
+            schema.insert(
             """
-            CREATE VIEW \(direct) AS SELECT key,value FROM \(delta)
+            CREATE VIEW \(direct) AS SELECT key,value FROM \(delta) \(visible)
             UNION ALL SELECT k.key,k.value FROM \(source)storagekit_kv k WHERE \(retained)
             AND NOT EXISTS(SELECT 1 FROM \(delta) d WHERE d.key=k.key)
-            """,
-            "CREATE TABLE \(prefix)storagekit_metadata(key TEXT PRIMARY KEY,value TEXT NOT NULL) WITHOUT ROWID",
-            "INSERT INTO \(prefix)storagekit_metadata SELECT key,value FROM \(source)storagekit_metadata WHERE key NOT IN ('verifiedPublication','coveredPublication')",
-            "CREATE VIEW \(prefix)storagekit_conflicts AS SELECT * FROM \(source)storagekit_conflicts",
-            "CREATE VIEW \(prefix)storagekit_conflict_versions AS SELECT * FROM \(source)storagekit_conflict_versions"
-        ] + (pages?.schema ?? [])
+            """, at: 1)
+            schema += pages?.views ?? []
+        }
         var initial = true
         func append(_ sql: [String], entries: [[String]] = [], destination: String? = nil,
                     reads: Int, writes: Int, validation: String = "1") throws {
@@ -116,70 +164,59 @@ public enum PublicationStorage {
         }
         var entries = [[String]]()
         var count = 0
-        var entryTable = delta
+        let entryTable = delta
         func flush() throws {
             if entries.isEmpty { return }
             try append([], entries: entries, destination:entryTable, reads:3*entries.count, writes:2*entries.count)
             entries.removeAll(keepingCapacity: true)
             count = 0
         }
-        let inherited = pages == nil ? "" : "AND NOT (\(eligible) AND EXISTS(SELECT 1 FROM previous.kv_store b WHERE b.key=\(originalKey)))"
-        try scan("""
-            SELECT t.key,t.value FROM main.kv_store t LEFT JOIN previous.kv_store p ON t.key=p.key
-            WHERE p.value IS NOT t.value \(inherited) ORDER BY t.key
-            """) { row in
-            var pair = [String]()
-            for i in Int32(0)...1 {
-                let length = Int(sqlite3_column_bytes(row,i))
-                guard sqlite3_column_type(row,i) == SQLITE_BLOB else { throw Failure.invalidStore }
-                // SQLite owns the value until the next step. Retain only the encoded frame.
-                if let bytes = sqlite3_column_blob(row,i) {
-                    pair.append(Data(bytes:bytes,count:length).base64EncodedString())
-                } else if length == 0 { pair.append("") }
-                else { throw Failure.invalidStore }
-            }
+        func add(_ key: Data, _ value: Data) throws {
+            let pair = [key.base64EncodedString(),value.base64EncodedString()]
             let size = pair[0].count + pair[1].count + 10
             if entries.count >= 256 || count + size > 1_850_000 { try flush() }
             entries.append(pair)
             count += size
         }
-        try flush()
-        if pages != nil {
-            entryTable = prefix + "storagekit_pages"
-            let version = Data(revision.utf8)
-            let inlinePrefix = Data(pointFamily.utf8).map { String(format:"%02X",$0) }.joined()
-            var first = Data()
-            var page = [String:[Any]]()
-            func emitPage() throws {
-                if page.isEmpty { return }
-                let value = try JSONSerialization.data(withJSONObject:page,options:.sortedKeys)
-                let pair = [first.base64EncodedString(),value.base64EncodedString()]
-                let size = pair[0].count + pair[1].count + 10
-                if count + size > 1_850_000 { try flush() }
-                entries.append(pair)
-                count += size
-                page.removeAll(keepingCapacity:true)
+        func bytes(_ row: OpaquePointer, _ index: Int32) throws -> Data {
+            let length = Int(sqlite3_column_bytes(row,index))
+            guard sqlite3_column_type(row,index)==SQLITE_BLOB else { throw Failure.invalidStore }
+            if length == 0 { return Data() }
+            guard let data = sqlite3_column_blob(row,index) else { throw Failure.invalidStore }
+            return Data(bytes:data,count:length)
+        }
+        var skip = ""
+        if let pages, let transformation {
+            let prior = pages.priorNamespace
+            let current = pages.namespace
+            skip = " AND (t.key<\(current) OR t.key>=X'\(pages.current)FF')"
+            let suffix = pages.current.count/2+1
+            try scan("""
+                SELECT t.key,t.value,b.value FROM main.kv_store t
+                LEFT JOIN previous.kv_store b ON b.key=CAST(\(prior)||substr(t.key,\(suffix)) AS BLOB)
+                WHERE t.key>=\(current) AND t.key<X'\(pages.current)FF'
+                """) { row in
+                let value = try bytes(row,1)
+                if sqlite3_column_type(row,2) != SQLITE_NULL {
+                    let key = try bytes(row,0)
+                    if pages.containsWindow(key.suffix(from:suffix-1)) { return }
+                    let original = try bytes(row,2)
+                    let projected = try transformation.restore(transformation.descriptor + original)
+                    if projected == value { return }
+                }
+                try add(bytes(row,0), value)
             }
             try scan("""
-                SELECT t.key,t.value,b.value,hex(substr(t.key,\(pageKey)+\(suffixOffset)))
-                FROM main.kv_store t JOIN previous.kv_store b ON b.key=\(originalKey)
-                WHERE \(eligible) ORDER BY t.key
-                """) { row in
-                func bytes(_ i: Int32) throws -> Data {
-                    guard let data = sqlite3_column_blob(row,i) else { throw Failure.invalidStore }
-                    return Data(bytes:data,count:Int(sqlite3_column_bytes(row,i)))
-                }
-                if page.isEmpty { first = try bytes(0) }
-                let suffix = String(cString:sqlite3_column_text(row,3))
-                let value = try bytes(1)
-                let baseValue = try bytes(2)
-                page[suffix] = PostingPages.patch(value,reusing:baseValue,revision:version,
-                                                  inline:suffix.hasPrefix(inlinePrefix))
-                if page.count == 128 { try emitPage() }
-            }
-            try emitPage()
-            try flush()
+                SELECT CAST(\(current)||substr(b.key,\(suffix)) AS BLOB) FROM previous.kv_store b
+                WHERE b.key>=\(prior) AND b.key<X'\(pages.prior)FF' AND NOT EXISTS(
+                 SELECT 1 FROM main.kv_store t WHERE t.key=CAST(\(current)||substr(b.key,\(suffix)) AS BLOB))
+                """) { row in try add(bytes(row,0), Data()) }
         }
+        try scan("""
+            SELECT t.key,t.value FROM main.kv_store t LEFT JOIN previous.kv_store p ON t.key=p.key
+            WHERE p.value IS NOT t.value \(skip) ORDER BY t.key
+            """) { row in try add(bytes(row,0),bytes(row,1)) }
+        try flush()
         let tables = ["storagekit_scopes","storagekit_relation_101","storagekit_relation_102","storagekit_relation_103"]
         var parents: RelationDelta?
         var changedRanks = Set<Int>()
@@ -191,6 +228,7 @@ public enum PublicationStorage {
             var relation = RelationDelta(table:table, parent:i == 1,
                 columns:["","c1,c2,c3,c4,c5,c6","c1,c2,c3","c1,c2"][i],
                 source:source, destination:destination)
+            relation.previous = inherited[table] ?? AddressRuns()
             var definitions = [String]()
             try scan("SELECT sql FROM sqlite_schema WHERE tbl_name='\(table)' AND sql IS NOT NULL ORDER BY rowid") { row in
                 let definition = String(cString: sqlite3_column_text(row,0))
@@ -231,7 +269,7 @@ public enum PublicationStorage {
                     guard (0..<total).contains(rank) else { throw Failure.invalidStore }
                     childCounts[rank, default:0] += 1
                 }
-                if differential, relation.retain(row, rank:sqlite3_column_int64(row,1)) { return }
+                if differential, try relation.retain(row, rank:sqlite3_column_int64(row,1)) { return }
                 if differential { changedRanks.insert(Int(sqlite3_column_int64(row,1))) }
                 var fields = [String]()
                 for column in 0..<(sqlite3_column_count(row) - (differential ? 3 : 0)) {
@@ -258,26 +296,11 @@ public enum PublicationStorage {
             if differential {
                 if i > 1 { childRows[i] = "(" + relation.rows(forParent:true) + ")" }
             }
+            if differential { directory[table] = relation.addresses }
             if i == 1 { parents = relation }
             if i == 1 && rows != total { throw Failure.invalidStore }
         }
         guard incremental else { return Mount(reader:[:], validation:"1", paged:false) }
-        func members(_ store: String) throws -> [Member] {
-            var result = [Member]()
-            try scan("""
-                SELECT p.c0,p.c1,
-                (SELECT count(*) FROM \(store).storagekit_relation_102 c WHERE c.scope=p.scope AND c.c0=p.c0)
-                +(SELECT count(*) FROM \(store).storagekit_relation_103 c WHERE c.scope=p.scope AND c.c0=p.c0)
-                FROM \(store).storagekit_relation_101 p WHERE p.scope=1 ORDER BY p.c0
-                """) { row in
-                guard sqlite3_column_int64(row,0) == result.count else { throw Failure.invalidStore }
-                result.append(Member(id:String(cString:sqlite3_column_text(row,1)),
-                                     children:Int(sqlite3_column_int64(row,2))))
-            }
-            return result
-        }
-        let previous = try members("previous")
-        let target = try members("main")
         guard let parents, target.count == total, changedRanks.allSatisfy(target.indices.contains) else { throw Failure.invalidStore }
         let changes = try placement(previous,target,Set(changedRanks.map { target[$0].id }))
         guard changes.positions.count == total, changes.sourceCount == previous.count else { throw Failure.invalidStore }
@@ -288,22 +311,39 @@ public enum PublicationStorage {
         guard names.count == 2, names[0].hasSuffix("|"+baseline), names[1].hasSuffix("|"+revision) else {
             throw Failure.invalidStore
         }
+        let cover = "storagekit_relation_101_cover"
+        let blocks = try CoverDirectory(changes,previous:inherited[cover] ?? AddressRuns(),source:source,
+            destination:prefix+cover+"_changes",old:names[0],new:names[1])
+        directory[cover] = blocks.addresses
         try prepareBlocks(changes, source:source, prefix:prefix, old:names[0], new:names[1],
-                          parents:parents, children:childRows, counts:childCounts, emit:emit)
+                          directory:blocks,parents:parents, children:childRows, counts:childCounts, emit:emit)
         var reader = [String:String]()
         if let pages {
             try scan("""
-              SELECT hex(min(k)),\(pages.keyPrefix)||hex('\(postingFamily)') FROM (
+              SELECT hex(min(k)) FROM (
                 SELECT t.key AS k FROM main.kv_store t LEFT JOIN previous.kv_store b ON b.key=t.key
                 WHERE b.value IS NOT t.value
                 UNION ALL SELECT b.key FROM previous.kv_store b WHERE NOT EXISTS(
                 SELECT 1 FROM main.kv_store t WHERE t.key=b.key))
               """) { row in
-                let minimum = String(cString:sqlite3_column_text(row,0))
-                PostingPages.bindReads(to:&reader,source:source,prefix:prefix,minimum:minimum,
-                                       family:String(cString:sqlite3_column_text(row,1)))
+                reader = pages.statements(minimum:String(cString:sqlite3_column_text(row,0)))
             }
         }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        if let flat {
+            reader["SELECT value FROM storagekit_kv WHERE key = ?"] = flat.point
+            for key in Array(reader.keys) {
+                if key.hasPrefix("unchanged:") { reader.removeValue(forKey:key) }
+                if key.hasPrefix("SELECT key, "), key.contains(" FROM storagekit_kv WHERE ") {
+                    reader[key] = key.replacingOccurrences(of:"length(value) AS value_size",with:"value")
+                        .replacingOccurrences(of:" FROM storagekit_kv ",with:" FROM @storagekit_kv ")
+                }
+            }
+        }
+        reader["keyDirectory"] = String(decoding:try encoder.encode(layers),as:UTF8.self)
+        reader["addressRuns"] = String(decoding:try encoder.encode(directory),as:UTF8.self)
+        reader["instruction"] = transformation?.descriptor.base64EncodedString()
         let validation = """
         EXISTS(SELECT 1 FROM \(prefix)storagekit_scopes WHERE id=1 AND name='\(names[1])')
         AND EXISTS(SELECT 1 FROM \(source)storagekit_metadata m JOIN \(source)checkpoint c ON c.id=1

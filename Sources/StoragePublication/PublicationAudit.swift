@@ -7,7 +7,7 @@ public enum PublicationAudit {
     public enum Failure: Error { case invalidInput, invalidFrame, sql(String), mismatch }
     /// Check the exact statement chosen by the mounted reader, including
     /// missing keys and pages on either side of a boundary.
-    static func verifyReads(_ db: OpaquePointer, reader: [String:String], prefix: String, family: String) throws {
+    static func verifyReads(_ db: OpaquePointer, reader: [String:String], prefix: String, family: String, restore: (Data) throws -> Data) throws {
         let lookup = "SELECT value FROM storagekit_kv WHERE key = ?"
         guard let sql = reader[lookup], sql.hasPrefix("SELECT "), !sql.contains(";") else { throw Failure.invalidInput }
         var items: OpaquePointer?
@@ -30,9 +30,9 @@ public enum PublicationAudit {
                   sqlite3_bind_value(query,1,sqlite3_column_value(items,0)) == SQLITE_OK else { throw Failure.invalidFrame }
             if sqlite3_column_type(items,1) != SQLITE_NULL {
                 guard sqlite3_step(query) == SQLITE_ROW, sqlite3_column_type(query,0) == SQLITE_BLOB,
-                      sqlite3_column_bytes(query,0) == sqlite3_column_bytes(items,1),
+
                       let source = sqlite3_column_blob(items,1), let result = sqlite3_column_blob(query,0),
-                      memcmp(source,result,Int(sqlite3_column_bytes(items,1))) == 0 else { throw Failure.mismatch }
+                      try restore(Data(bytes:result,count:Int(sqlite3_column_bytes(query,0)))) == Data(bytes:source,count:Int(sqlite3_column_bytes(items,1))) else { throw Failure.mismatch }
             }
             guard sqlite3_step(query) == SQLITE_DONE,
                   sqlite3_stmt_status(query,SQLITE_STMTSTATUS_FULLSCAN_STEP,1) <= 128 else { throw Failure.mismatch }
@@ -42,7 +42,7 @@ public enum PublicationAudit {
     }
 
     /// Compare ordered reads spanning a posting page boundary to the independent import.
-    static func verifyRanges(_ db: OpaquePointer, reader: [String:String], prefix: String) throws {
+    static func verifyRanges(_ db: OpaquePointer, reader: [String:String], prefix: String, restore: (Data) throws -> Data) throws {
         func prepare(_ sql: String) throws -> OpaquePointer {
             var statement: OpaquePointer?
             guard sqlite3_prepare_v2(db,sql,-1,&statement,nil) == SQLITE_OK, let statement else {
@@ -52,8 +52,7 @@ public enum PublicationAudit {
         }
         let bounds = try prepare("""
           WITH boundary AS (
-            SELECT key FROM \(prefix)storagekit_pages ORDER BY key LIMIT 1 OFFSET
-              (SELECT min(1,count(*)-1) FROM \(prefix)storagekit_pages)
+            SELECT key FROM expected.kv_store WHERE instr(key,'|facet:')>0 ORDER BY key LIMIT 1
           ), windowKeys AS (
             SELECT key FROM (SELECT key FROM expected.kv_store WHERE key<(SELECT key FROM boundary)
                              ORDER BY key DESC LIMIT 15)
@@ -75,11 +74,11 @@ public enum PublicationAudit {
                     guard let sql = reader[range] else { throw Failure.invalidInput }
                     let field = column == "value" ? "value" : "value_size"
                     func ordered(_ query: String) throws -> OpaquePointer {
-                        try prepare("SELECT group_concat(hex(key)||':'||quote(\(field)),',') FROM (\(query))")
+                        try prepare("SELECT key,\(field) FROM (\(query))")
                     }
                     let expected = try ordered(range.replacingOccurrences(of:"storagekit_kv",with:"expected.kv_store"))
                     defer { sqlite3_finalize(expected) }
-                    let actual = try ordered(sql.replacingOccurrences(of:"@",with:prefix))
+                    let actual = try prepare(sql.replacingOccurrences(of:"@",with:prefix))
                     defer { sqlite3_finalize(actual) }
                     let limit: Int32 = suffix.isEmpty ? 3 : 4
                     for statement in [expected,actual] {
@@ -90,12 +89,23 @@ public enum PublicationAudit {
                         guard sqlite3_bind_int(statement,limit,25) == SQLITE_OK, sqlite3_step(statement) == SQLITE_ROW
                         else { throw Failure.sql(String(cString:sqlite3_errmsg(db))) }
                     }
-                    if sqlite3_column_type(expected,0) == SQLITE_NULL {
-                        guard sqlite3_column_type(actual,0) == SQLITE_NULL else { throw Failure.mismatch }
-                        continue
+                    while sqlite3_column_type(expected,0) != SQLITE_NULL {
+                        func bytes(_ row: OpaquePointer, _ index: Int32) throws -> Data {
+                            guard let data = sqlite3_column_blob(row,index) else { throw Failure.invalidFrame }
+                            return Data(bytes:data,count:Int(sqlite3_column_bytes(row,index)))
+                        }
+                        guard try bytes(expected,0) == bytes(actual,0) else { throw Failure.mismatch }
+                        if field == "value" {
+                            guard try restore(bytes(actual,1)) == bytes(expected,1) else { throw Failure.mismatch }
+                        } else if sqlite3_column_type(actual,1) == SQLITE_BLOB {
+                            guard try restore(bytes(actual,1)).count == sqlite3_column_int64(expected,1) else { throw Failure.mismatch }
+                        } else if sqlite3_column_int64(expected,1) != sqlite3_column_int64(actual,1) {
+                            throw Failure.mismatch
+                        }
+                        let step = sqlite3_step(expected)
+                        guard step == sqlite3_step(actual), step == SQLITE_DONE || step == SQLITE_ROW else { throw Failure.mismatch }
+                        if step == SQLITE_DONE { break }
                     }
-                    guard let wanted = sqlite3_column_text(expected,0), let found = sqlite3_column_text(actual,0),
-                          strcmp(wanted,found) == 0 else { throw Failure.mismatch }
                 }
             }
         }
@@ -140,8 +150,26 @@ public enum PublicationAudit {
     public static func compare(_ db: OpaquePointer, prefix: String, baseline: String, prior: String, revision: String,
                                family: String, total: Int, frames: Int, recovering: Bool,
                                reader: [String:String], indexChanges: Int64, documentChanges: Int64,
-                               completionChanges: Int64, require: (String) throws -> Void) throws {
-        for name in ["kv","scopes","relation_101","relation_102","relation_103"] {
+                               completionChanges: Int64, restore: (Data) throws -> Data = { $0 }, require: (String) throws -> Void) throws {
+        var rows: OpaquePointer?
+        defer { sqlite3_finalize(rows) }
+        let joined = "SELECT a.value,e.value FROM \(prefix)storagekit_kv a LEFT JOIN expected.kv_store e ON a.key=e.key"
+        guard sqlite3_prepare_v2(db,joined,-1,&rows,nil)==SQLITE_OK,let rows else { throw Failure.invalidFrame }
+        var compared = 0
+        while true {
+            let rc = sqlite3_step(rows)
+            if rc == SQLITE_DONE { break }
+            guard rc == SQLITE_ROW,sqlite3_column_type(rows,1)==SQLITE_BLOB else { throw Failure.mismatch }
+            func data(_ column: Int32) throws -> Data {
+                if sqlite3_column_bytes(rows,column)==0 { return Data() }
+                guard let bytes = sqlite3_column_blob(rows,column) else { throw Failure.invalidFrame }
+                return Data(bytes:bytes,count:Int(sqlite3_column_bytes(rows,column)))
+            }
+            guard try restore(data(0)) == data(1) else { throw Failure.mismatch }
+            compared += 1
+        }
+        try require("(SELECT count(*) FROM expected.kv_store)=\(compared)")
+        for name in ["scopes","relation_101","relation_102","relation_103"] {
             let actual = prefix + "storagekit_" + name
             let target = "expected." + (name == "kv" ? "kv_store" : "storagekit_" + name)
             try require("(SELECT count(*) FROM \(actual))=(SELECT count(*) FROM \(target))")
@@ -198,29 +226,46 @@ public enum PublicationAudit {
             let limit = try count(allowance)
             print("Index replay writes \(indexChanges), allowed \(limit)")
             guard indexChanges <= limit else { throw Failure.mismatch }
-            // Count matching revision-scoped keys independently of packet layout.
-            // Each full page holds 128 patches. Non-inherited documents are direct.
-            let inherited = """
-            SELECT count(*) FROM expected.kv_store t JOIN foundation.kv_store b
-              ON b.key=unhex(replace(hex(t.key),hex('\(revision)|'),hex('\(prior)|')))
-            WHERE instr(t.key,CAST('\(revision)|\(family)' AS BLOB))>0 AND length(t.value)<=4096 AND length(t.key)<=512
-            """
-            let documents = """
-            SELECT count(*) FROM expected.kv_store t LEFT JOIN foundation.kv_store b ON b.key=t.key
-              WHERE b.value IS NOT t.value
-            """
-            let matched = try count(inherited)
-            let changed = try count(documents)
-            let maximum = changed - matched + (matched+127)/128
-            print("Document replay writes \(documentChanges), allowed \(maximum)")
-            guard documentChanges <= maximum else { throw Failure.mismatch }
+            // Direct writes must have a different logical value from the
+            // corresponding inherited key, including deletion tombstones.
+            guard let descriptor = reader["instruction"], descriptor.count.isMultiple(of:2),
+                  let program = Data(base64Encoded:descriptor) else { throw Failure.invalidInput }
+            let edits = """
+              SELECT d.value,b.value,instr(d.key,CAST('\(revision)|' AS BLOB))>0
+              FROM \(prefix)changes d
+              LEFT JOIN foundation.kv_store b ON b.key=unhex(replace(hex(d.key),hex('\(revision)|'),hex('\(prior)|')))
+              """
+            var editsQuery: OpaquePointer?
+            guard sqlite3_prepare_v2(db,edits,-1,&editsQuery,nil)==SQLITE_OK,let editsQuery else { throw Failure.invalidFrame }
+            defer { sqlite3_finalize(editsQuery) }
+            var seen: Int64 = 0
+            while true {
+                let result = sqlite3_step(editsQuery)
+                if result == SQLITE_DONE { break }
+                guard result == SQLITE_ROW else { throw Failure.invalidFrame }
+                seen += 1
+                let removal = sqlite3_column_bytes(editsQuery,0)==0
+                if sqlite3_column_type(editsQuery,1) == SQLITE_NULL {
+                    guard !removal else { throw Failure.invalidFrame }
+                    continue
+                }
+                if removal { continue }
+                guard let current = sqlite3_column_blob(editsQuery,0), let old = sqlite3_column_blob(editsQuery,1) else {
+                    throw Failure.invalidFrame
+                }
+                var inherited = Data(bytes:old,count:Int(sqlite3_column_bytes(editsQuery,1)))
+                if sqlite3_column_int(editsQuery,2) != 0 { inherited = try restore(program+inherited) }
+                guard inherited != Data(bytes:current,count:Int(sqlite3_column_bytes(editsQuery,0))) else { throw Failure.mismatch }
+            }
+            guard seen == documentChanges else { throw Failure.mismatch }
+            print("Verified \(seen) direct writes against the parent")
             let marker = try count("SELECT count(*) FROM \(prefix)storagekit_metadata WHERE key='postingPages' AND value='1'")
-            guard marker == (matched > 0 ? 1 : 0), completionChanges == Int64(frames) + 3 + marker else {
+            guard marker == 1, completionChanges == Int64(frames) + 3 + marker else {
                 throw Failure.invalidFrame
             }
-            if matched > 0 {
-                try verifyReads(db,reader:reader,prefix:prefix,family:family)
-                try verifyRanges(db,reader:reader,prefix:prefix)
+            if try count("SELECT EXISTS(SELECT 1 FROM expected.kv_store WHERE instr(key,'|\(family)')>0)") != 0 {
+                try verifyReads(db,reader:reader,prefix:prefix,family:family,restore:restore)
+                try verifyRanges(db,reader:reader,prefix:prefix,restore:restore)
             }
         }
         // Inspect individual ranks against the independent offline authority.

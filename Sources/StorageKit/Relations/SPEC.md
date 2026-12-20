@@ -47,3 +47,19 @@ logical window. Charge only the offset and limit plus statement admission.
 It requires neither a scope probe nor sorting. Charge the ordering allowance
 only for a computed distance order. Test the first window and continuation
 under an allowance smaller than the number of stored rows.
+
+### Publication addressing
+
+A visible ordinal addresses an immutable payload through a prior slot
+range or a changed leaf. An unchanged payload moving across a leaf boundary
+must not force the suffix to be written. A leaf with new payload is built
+once. Old addresses are unique and checked. A shortened last leaf may be
+materialized when the surviving prefix otherwise has identical positions.
+The reader, audit and writer must agree on rank, identifier and both sets
+of children. The audit compares logical values to an independent import.
+
+A qualified receipt carries compact address runs (logical row interval,
+physical owner, offset, and source sequence). Composition resolves through
+the receipt before constructing statements. Gaps split runs. Normalized
+queries and cover rebuilds seek the physical owner. Replaying the actual
+previous mount must agree with the independent import, even on rollback.
