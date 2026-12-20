@@ -138,6 +138,9 @@ func shiftedReadsKeepEveryOriginalChild(at position: Int) throws {
     ])
     var blocks = Store.AddressRuns()
     blocks.append(table:"parent_changes",ordinal:1,shift:0)
+    let mapping = try #require(try directory.physicalNamespace(keys))
+    #expect(Array(mapping.logical) == [0x61,0x65])
+    #expect(Array(mapping.physical) == [0x61,0x62])
     let mount = try directory.mount(keys,width:30,blocks:blocks)
     try execute("""
         CREATE TABLE root_storagekit_kv(key BLOB PRIMARY KEY,value BLOB);
@@ -148,9 +151,15 @@ func shiftedReadsKeepEveryOriginalChild(at position: Int) throws {
     try execute("""
         INSERT INTO publication_edits VALUES(X'616201',1,'parent_changes',X'04'),
           (X'616201',3,'discarded_changes',X'05');
-        INSERT INTO latest_changes VALUES(X'616502',X'');
+        INSERT INTO latest_changes VALUES(X'616202',X'');
         CREATE TABLE assertions(ok INTEGER NOT NULL CHECK(ok=1));
         """)
+    let verification = "SELECT 1 AS ok FROM latest_changes WHERE key=X'616202' AND value=X''"
+    var statement: OpaquePointer?
+    try #require(sqlite3_prepare_v2(db,verification,-1,&statement,nil) == SQLITE_OK)
+    defer { sqlite3_finalize(statement) }
+    #expect(sqlite3_step(statement) == SQLITE_ROW)
+    #expect(sqlite3_stmt_status(statement,SQLITE_STMTSTATUS_FULLSCAN_STEP,0) == 0)
     let range = mount.window.replacingOccurrences(of:"?1",with:"X'6163'").replacingOccurrences(of:"?2",with:"X'616503'")
     try execute("""
         INSERT INTO assertions SELECT group_concat(hex(key)||':'||hex(value) ORDER BY key)='6163:02,616501:04'

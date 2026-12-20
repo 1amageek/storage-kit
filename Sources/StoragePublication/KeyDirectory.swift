@@ -26,6 +26,22 @@ extension PublicationStorage {
 
         // The first edit's namespace fixes the physical sort order. Revision
         // numbers order candidates for one key, never unrelated keys.
+        func physicalNamespace(_ keys: StableKeys) throws -> (logical: Data, physical: Data)? {
+            guard let first = leaves.dropLast().last else { return nil }
+            func prefix(_ text: String) throws -> Data {
+                var bytes = Data()
+                guard text.count.isMultiple(of:2) else { throw Failure.invalidStore }
+                var remaining = text[...]
+                while !remaining.isEmpty {
+                    guard let byte = UInt8(remaining.prefix(2),radix:16) else { throw Failure.invalidStore }
+                    bytes.append(byte)
+                    remaining = remaining.dropFirst(2)
+                }
+                return bytes
+            }
+            return try (prefix(keys.current),prefix(first.namespace))
+        }
+
         func storage(_ keys: StableKeys) -> [String] {
             let owner = keys.prefix + "changes"
             let stable = leaves.dropLast().last?.namespace ?? keys.current
@@ -35,16 +51,19 @@ extension PublicationStorage {
                 return "CASE WHEN substr(\(column),1,\(end))=X'\(from)' THEN CAST(X'\(to)'||substr(\(column),\(end+1)) AS BLOB) ELSE \(column) END"
             }
             let visible = remap("key",from:stable,to:keys.current)
-            let saved = remap("NEW.key",from:keys.current,to:stable)
-            return [
+            var schema = [
                 "CREATE TABLE IF NOT EXISTS publication_edits(key BLOB,depth INTEGER,owner TEXT,value BLOB NOT NULL,PRIMARY KEY(key,depth DESC,owner)) WITHOUT ROWID",
-                "CREATE VIEW \(owner) AS SELECT \(visible) AS key,value FROM publication_edits WHERE owner='\(owner)'",
+                "CREATE VIEW \(owner) AS SELECT key,value FROM publication_edits WHERE depth=\(leaves.count) AND owner='\(owner)'",
                 """
                 CREATE TRIGGER \(keys.prefix)record INSTEAD OF INSERT ON \(owner) BEGIN
-                  INSERT INTO publication_edits VALUES(\(saved),\(leaves.count),'\(owner)',NEW.value);
+                  INSERT INTO publication_edits VALUES(NEW.key,\(leaves.count),'\(owner)',NEW.value);
                 END
                 """
             ]
+            if stable != keys.current {
+                schema.append("CREATE VIEW \(keys.prefix)logical_edits AS SELECT \(visible) AS key,value FROM \(owner)")
+            }
+            return schema
         }
 
         func mount(_ keys: StableKeys, width: Int, blocks: AddressRuns) throws -> (views:[String],point:String,window:String) {

@@ -234,7 +234,7 @@ public enum PublicationAudit {
                   let program = Data(base64Encoded:descriptor) else { throw Failure.invalidInput }
             let edits = """
               SELECT d.value,b.value,instr(d.key,CAST('\(revision)|' AS BLOB))>0
-              FROM \(prefix)changes d
+              FROM \(prefix)\(reader["rangeSource"] == nil ? "changes" : "logical_edits") d
               LEFT JOIN foundation.kv_store b ON b.key=unhex(replace(hex(d.key),hex('\(revision)|'),hex('\(prior)|')))
               """
             var editsQuery: OpaquePointer?

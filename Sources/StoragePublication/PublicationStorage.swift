@@ -168,6 +168,7 @@ public enum PublicationStorage {
         }
         var entries = [[String]]()
         var count = 0
+        let alias = try pages.flatMap { try layers.physicalNamespace($0) }
         let entryTable = delta
         func flush() throws {
             if entries.isEmpty { return }
@@ -176,7 +177,11 @@ public enum PublicationStorage {
             count = 0
         }
         func add(_ key: Data, _ value: Data) throws {
-            let pair = [key.base64EncodedString(),value.base64EncodedString()]
+            var address = key
+            if let alias, key.starts(with:alias.logical) {
+                address.replaceSubrange(0..<alias.logical.count,with:alias.physical)
+            }
+            let pair = [address.base64EncodedString(),value.base64EncodedString()]
             let size = pair[0].count + pair[1].count + 10
             if entries.count >= 256 || count + size > 1_850_000 { try flush() }
             entries.append(pair)

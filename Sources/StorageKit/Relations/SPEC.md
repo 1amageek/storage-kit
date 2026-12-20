@@ -85,3 +85,8 @@ Overlapping cold windows use at most 16 physical reads in the three
 ordered probe after twenty front insertions into 520 members. This is a
 fixture regression limit. Longer histories remain subject to SQL and
 artifact admission limits.
+
+Stage edits using the stable physical key so the transaction's immediate
+verification is an indexed seek. The logical view belongs to offline audits.
+For every step of the twenty-insertion rehearsal check the same single-ID
+admission as the first insertion, including confirmation reads.
