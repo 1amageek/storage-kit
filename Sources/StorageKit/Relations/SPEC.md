@@ -63,3 +63,25 @@ physical owner, offset, and source sequence). Composition resolves through
 the receipt before constructing statements. Gaps split runs. Normalized
 queries and cover rebuilds seek the physical owner. Replaying the actual
 previous mount must agree with the independent import, even on rollback.
+
+A displaced ID page seeks only overlapping physical cover blocks. Extract
+identifiers in logical order with bounded offsets inside those blocks.
+For the 50,000-member, 30-ID fixture, test the entire ordered key set
+in workerd, including windows straddling a block and a revision boundary.
+Count the lookup, ownership tests, scope lookup and extraction together.
+
+A publication binds immutable rows in shared tables by the full revision.
+Only the explicit ancestry of the mounted revision is visible. New sibling
+writes after rollback are outside that ancestry. Use a fixed number of SQL
+terms regardless of generation. Translate the requested display block into
+physical spans before expanding records. Verify at least 20 consecutive
+front insertions with real staging and a single-block point probe after moves.
+
+Index revision edits by stable key and descending publication depth.
+Choose only owners in the active ancestry, including deletion markers.
+Select physical bounds before resolving competing versions for a range.
+Overlapping cold windows use at most 16 physical reads in the three
+50,000-item insertion cases, the two subsequent additions and the final
+ordered probe after twenty front insertions into 520 members. This is a
+fixture regression limit. Longer histories remain subject to SQL and
+artifact admission limits.

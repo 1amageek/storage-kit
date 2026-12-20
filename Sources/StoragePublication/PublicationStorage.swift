@@ -80,24 +80,26 @@ public enum PublicationStorage {
         let previous = incremental ? try members("previous") : []
         let target = try members("main")
         var excluded = [String]()
-        try scan("""
-            WITH old AS (SELECT p.key k, t.key IS NULL removed FROM previous.kv_store p
-              LEFT JOIN main.kv_store t ON t.key=p.key),
-            runs AS (SELECT k,removed,sum(1-removed) OVER (ORDER BY k) grp FROM old)
-            SELECT hex(min(k)),hex(max(k)) FROM runs WHERE removed GROUP BY grp
-            """) { row in
-            let lower = String(cString: sqlite3_column_text(row,0))
-            let upper = String(cString: sqlite3_column_text(row,1))
-            excluded.append("k.key NOT BETWEEN X'\(lower)' AND X'\(upper)'")
+        if !incremental {
+            try scan("""
+                WITH old AS (SELECT p.key k, t.key IS NULL removed FROM previous.kv_store p
+                  LEFT JOIN main.kv_store t ON t.key=p.key),
+                runs AS (SELECT k,removed,sum(1-removed) OVER (ORDER BY k) grp FROM old)
+                SELECT hex(min(k)),hex(max(k)) FROM runs WHERE removed GROUP BY grp
+                """) { row in
+                let lower = String(cString: sqlite3_column_text(row,0))
+                let upper = String(cString: sqlite3_column_text(row,1))
+                excluded.append("k.key NOT BETWEEN X'\(lower)' AND X'\(upper)'")
+            }
         }
-        let retained = excluded.isEmpty ? "1" : excluded.joined(separator:" AND ")
+        var retained = excluded.isEmpty ? "1" : excluded.joined(separator:" AND ")
         var pages: StableKeys?
         var transformation: KeyProjection?
         func hex(_ bytes: Data) -> String {
             bytes.map { String(format:"%02X",$0) }.joined()
         }
         var layers = KeyDirectory()
-        var flat: (views:[String], point:String)?
+        var flat: (views:[String],point:String,window:String)?
         var directory = [String:AddressRuns]()
         var inherited = [String:AddressRuns]()
         if incremental {
@@ -129,10 +131,11 @@ public enum PublicationStorage {
                 transformation = rule
             }
             guard let keys = pages else { throw Failure.invalidStore }
-            layers = try layers.extending(keys,exclusions:excluded,projection:rule)
+            retained = "(k.key<\(keys.priorNamespace) OR k.key>=X'\(keys.prior)FF')"
+            layers = try layers.extending(keys,projection:rule)
         }
         let direct = prefix + (pages == nil ? "storagekit_kv" : "storagekit_direct")
-        let visible = pages.map { " WHERE CASE WHEN key>=X'\($0.current)' AND key<X'\($0.current)FF' THEN length(value)>0 ELSE 1 END" } ?? ""
+        let visible = incremental ? " WHERE length(value)>0" : ""
         let root = layers.leaves.last.map { String($0.table.dropLast("storagekit_kv".count)) } ?? source
         var schema = [
             "CREATE TABLE \(delta)(key BLOB PRIMARY KEY,value BLOB NOT NULL) WITHOUT ROWID",
@@ -141,13 +144,17 @@ public enum PublicationStorage {
             "CREATE VIEW \(prefix)storagekit_conflicts AS SELECT * FROM \(root)storagekit_conflicts",
             "CREATE VIEW \(prefix)storagekit_conflict_versions AS SELECT * FROM \(root)storagekit_conflict_versions"
         ]
+        if let pages {
+            schema.removeFirst()
+            schema.insert(contentsOf:layers.storage(pages),at:0)
+        }
         if layers.leaves.count <= 1 {
             schema.insert(
             """
             CREATE VIEW \(direct) AS SELECT key,value FROM \(delta) \(visible)
             UNION ALL SELECT k.key,k.value FROM \(source)storagekit_kv k WHERE \(retained)
             AND NOT EXISTS(SELECT 1 FROM \(delta) d WHERE d.key=k.key)
-            """, at: 1)
+            """, at: incremental ? 3 : 1)
             schema += pages?.views ?? []
         }
         var initial = true
@@ -213,6 +220,13 @@ public enum PublicationStorage {
             SELECT t.key,t.value FROM main.kv_store t LEFT JOIN previous.kv_store p ON t.key=p.key
             WHERE p.value IS NOT t.value \(skip) ORDER BY t.key
             """) { row in try add(bytes(row,0),bytes(row,1)) }
+        if let pages {
+            try scan("""
+                SELECT b.key FROM previous.kv_store b
+                WHERE (b.key<\(pages.priorNamespace) OR b.key>=X'\(pages.prior)FF')
+                 AND NOT EXISTS(SELECT 1 FROM main.kv_store t WHERE t.key=b.key)
+                """) { row in try add(bytes(row,0),Data()) }
+        }
         try flush()
         let tables = ["storagekit_scopes","storagekit_relation_101","storagekit_relation_102","storagekit_relation_103"]
         var parents: RelationDelta?
@@ -245,8 +259,18 @@ public enum PublicationStorage {
                 definitions.append(ddl)
             }
             guard definitions.count == [1,4,2,2][i] else { throw Failure.invalidStore }
-            try append(definitions, reads:128, writes:256)
-            let insert = "INSERT INTO \(destination) VALUES "
+            if differential {
+                let pool = "publication_"+table
+                definitions = definitions.map {
+                    $0.replacingOccurrences(of:destination,with:pool)
+                        .replacingOccurrences(of:"CREATE TABLE ",with:"CREATE TABLE IF NOT EXISTS ")
+                        .replacingOccurrences(of:"CREATE INDEX ",with:"CREATE INDEX IF NOT EXISTS ")
+                        .replacingOccurrences(of:"scope INTEGER NOT NULL REFERENCES \(prefix)storagekit_scopes(id)",with:"scope TEXT NOT NULL")
+                }
+                definitions.append("CREATE VIEW \(destination) AS SELECT 1 AS scope,c0,\(relation.columns) FROM \(pool) WHERE scope='\(destination)'")
+            }
+            try append(definitions,reads:128,writes:256)
+            let insert = "INSERT INTO " + (differential ? "publication_"+table : destination) + " VALUES"
             var values = [String]()
             var size = insert.utf8.count
             func emitValues(_ close: [String] = []) throws {
@@ -271,7 +295,7 @@ public enum PublicationStorage {
                 var fields = [String]()
                 for column in 0..<(sqlite3_column_count(row) - (differential ? 3 : 0)) {
                     switch sqlite3_column_type(row,column) {
-                    case SQLITE_INTEGER: fields.append(String(sqlite3_column_int64(row,column)))
+                    case SQLITE_INTEGER: fields.append(differential && column == 0 ? "'\(destination)'" : String(sqlite3_column_int64(row,column)))
                     case SQLITE_FLOAT:
                         let number = sqlite3_column_double(row,column)
                         guard number.isFinite else { throw Failure.invalidStore }
@@ -289,12 +313,7 @@ public enum PublicationStorage {
                 values.append(value)
                 size += value.utf8.count + 1
             }
-            var close = differential ? ["CREATE VIEW \(prefix)\(table) AS " + relation.rows()] : []
-            if i == 1, layers.leaves.count > 1, let pages, let transformation {
-                let resolved = layers.mount(pages,width:transformation.width,parents:relation.addresses)
-                flat = resolved
-                close += resolved.views
-            }
+            let close = differential ? ["CREATE VIEW \(prefix)\(table) AS " + relation.rows()] : []
             try emitValues(close)
             if differential {
                 if i > 1 { childRows[i] = "(" + relation.rows(forParent:true) + ")" }
@@ -320,6 +339,11 @@ public enum PublicationStorage {
         directory[cover] = blocks.addresses
         try prepareBlocks(changes, source:source, prefix:prefix, old:names[0], new:names[1],
                           directory:blocks,parents:parents, children:childRows, counts:childCounts, emit:emit)
+        if layers.leaves.count > 1, let pages, let transformation {
+            let resolved = try layers.mount(pages,width:transformation.width,blocks:blocks.addresses)
+            flat = resolved
+            try append(resolved.views,reads:128,writes:32)
+        }
         var reader = [String:String]()
         if let pages {
             try scan("""
@@ -336,11 +360,13 @@ public enum PublicationStorage {
         encoder.outputFormatting = [.sortedKeys]
         if let flat {
             reader["SELECT value FROM storagekit_kv WHERE key = ?"] = flat.point
+            reader["rangeSource"] = flat.window
             for key in Array(reader.keys) {
                 if key.hasPrefix("unchanged:") { reader.removeValue(forKey:key) }
                 if key.hasPrefix("SELECT key, "), key.contains(" FROM storagekit_kv WHERE ") {
                     reader[key] = key.replacingOccurrences(of:"length(value) AS value_size",with:"value")
-                        .replacingOccurrences(of:" FROM storagekit_kv ",with:" FROM @storagekit_kv ")
+                        .replacingOccurrences(of:" FROM storagekit_kv ",with:" FROM (#window) ")
+                        .replacingOccurrences(of:"key >= ? AND key < ?",with:"key >= ?1 AND key < ?2")
                 }
             }
         }

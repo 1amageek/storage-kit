@@ -18,11 +18,11 @@ extension PublicationStorage {
             let index = "CAST(substr(k.key,\(prior.count/2+5)) AS INTEGER)"
             let ranges = windows.map { run in
                 let lower = "(\(index)*\(run.width)-\(run.shift))"
+                let page = IdentifierWindow(width:run.width)
+                let rows = page.fragment(owner:source+"storagekit_relation_101_cover",shift:"0",lower:lower,upper:"(\(lower)+\(run.width))")
                 return """
                 WHEN \(index) BETWEEN \(run.first) AND \(run.end-1) THEN
-                  CAST(X'\(instruction)53494431'||(SELECT printf('%08d',length(CAST(group_concat(p.c1,char(0) ORDER BY p.c0) AS BLOB)))||group_concat(p.c1,char(0) ORDER BY p.c0)
-                    FROM \(source)storagekit_relation_101 p WHERE p.scope=1 AND p.c0>=\(lower)
-                    AND p.c0<\(lower)+\(run.width))||k.value AS BLOB)
+                  CAST(X'\(instruction)53494431'||\(page.identifiers(in:[rows]))||k.value AS BLOB)
                 """
             }.joined(separator:" ")
             return "CASE WHEN substr(k.key,\(prior.count/2+1),4)=X'6964733A' THEN CASE \(ranges) ELSE \(original) END ELSE \(original) END"

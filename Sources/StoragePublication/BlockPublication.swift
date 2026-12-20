@@ -20,10 +20,11 @@ extension PublicationStorage {
         """
         var definitions = [
             """
-            CREATE TABLE \(destination)(scope TEXT NOT NULL,block INTEGER NOT NULL,
+            CREATE TABLE IF NOT EXISTS publication_blocks(scope TEXT NOT NULL,block INTEGER NOT NULL,
             records BLOB NOT NULL,children BLOB NOT NULL,PRIMARY KEY(scope,block),
             CHECK(length(records)+length(children)<1900000)) STRICT, WITHOUT ROWID
             """,
+            "CREATE VIEW \(destination) AS SELECT '\(new)' AS scope,block,records,children FROM publication_blocks WHERE scope='\(destination)'",
             "CREATE VIEW \(prefix)\(cover) AS SELECT * FROM \(destination)" + union + directory.projection
         ]
         for block in changes.changed {
@@ -34,8 +35,8 @@ extension PublicationStorage {
             let prior = "json_extract('[\(oldSlots)]','$['||(p.c0%256)||']')"
             let child = directory.child(in:ranks,at:prior)
             let insert = """
-            INSERT INTO \(destination)
-            SELECT '\(new)',\(block),
+            INSERT INTO publication_blocks
+            SELECT '\(destination)',\(block),
             jsonb_group_array(jsonb_array(p.c0,p.c1,p.c2,p.c3,p.c4,p.c5,p.c6) ORDER BY p.c0),
             jsonb_group_array(CASE WHEN \(prior) IS NOT NULL THEN
                 \(child)

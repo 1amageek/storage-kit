@@ -79,7 +79,8 @@ public enum PublicationAudit {
                     }
                     let expected = try ordered(range.replacingOccurrences(of:"storagekit_kv",with:"expected.kv_store"))
                     defer { sqlite3_finalize(expected) }
-                    let actual = try prepare(sql.replacingOccurrences(of:"@",with:prefix))
+                    let expanded = sql.replacingOccurrences(of:"#window",with:reader["rangeSource"] ?? "#window")
+                    let actual = try prepare(expanded.replacingOccurrences(of:"@",with:prefix))
                     defer { sqlite3_finalize(actual) }
                     let limit: Int32 = suffix.isEmpty ? 3 : 4
                     for statement in [expected,actual] {

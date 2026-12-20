@@ -75,14 +75,18 @@ extension PublicationStorage {
             // Restrict original keys before applying the rank offset. Testing
             // only the translated rank would visit all prior parents per block.
             var statement = "SELECT * FROM \(destination) \(forParent ? "WHERE scope=p.scope AND c0=p.c0" : "")"
-            let groups = Dictionary(grouping:runs,by:{ $0.owner.isEmpty ? source+table : $0.owner })
+            let groups = Dictionary(grouping:runs,by:{ $0.owner.hasSuffix("_changes") ? "publication_"+table : $0.owner })
             for owner in groups.keys.sorted() {
+                let pooled = owner == "publication_"+table
                 let ranges = groups[owner,default:[]].compactMap { run -> String? in
-                    guard let window else { return run.bounds }
+                    func span(_ row: RetainedRun) -> String {
+                        pooled ? String(row.bounds.dropLast()) + ",\"\(row.owner)\"]" : row.bounds
+                    }
+                    guard let window else { return span(run) }
                     var clipped = run
                     clipped.start = max(run.start,Int64(window.lowerBound)-run.shift)
                     clipped.end = min(run.end,Int64(window.upperBound)-1-run.shift)
-                    return clipped.start <= clipped.end ? clipped.bounds : nil
+                    return clipped.start <= clipped.end ? span(clipped) : nil
                 }.joined(separator:",")
                 let projected = columns.split(separator:",").map { "b." + $0 }.joined(separator:",")
                 let bounds = parent ? "" : """
@@ -93,9 +97,9 @@ extension PublicationStorage {
                 if ranges.isEmpty { continue }
                 statement += """
 
-                UNION ALL SELECT b.scope,b.c0+(r.value->>4) AS c0,\(projected)
+                UNION ALL SELECT 1 AS scope,b.c0+(r.value->>4) AS c0,\(projected)
                 FROM json_each('[\(ranges)]') r CROSS JOIN \(owner) b
-                WHERE b.scope=1
+                WHERE b.scope=\(pooled ? "(r.value->>5)" : "1")
                 \(bounds) \(seek)
                 """
             }

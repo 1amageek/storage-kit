@@ -14,7 +14,7 @@ import Testing
         WITH RECURSIVE ranks(n) AS (VALUES(0) UNION ALL SELECT n+1 FROM ranks WHERE n<4999)
         INSERT INTO pub_storagekit_relation_101 SELECT 1,n,'event-'||n FROM ranks;
         """) == SQLITE_OK)
-    let run = PublicationStorage.RetainedRun(start:0,first:0,shift:1,end:4999,last:0,position:5000)
+    let run = PublicationStorage.RetainedRun(start:0,first:0,shift:1,end:4999,last:0,position:5000,owner:"pub_storagekit_relation_101")
     let delta = PublicationStorage.RelationDelta(table:"storagekit_relation_101",parent:true,
         columns:"c1",source:"pub_",destination:"changes",runs:[run])
     let query = "SELECT c0,c1 FROM (" + delta.rows(within:2048..<2050) + ") ORDER BY c0"
@@ -71,4 +71,51 @@ func shiftedReadsKeepEveryOriginalChild(at position: Int) throws {
             json_extract(p.children,'$['||j.key||'].member')=p.block*256+j.key-1)=\(50_001-lower)
             FROM borrowed p,json_each(p.records) j;
         """)
+}
+
+@Test func distantBlockReadAfterTwentyFrontInsertions() throws {
+    var handle: OpaquePointer?
+    try #require(sqlite3_open(":memory:", &handle) == SQLITE_OK)
+    let db = try #require(handle)
+    defer { sqlite3_close(db) }
+    func execute(_ sql: String) throws {
+        let result = sqlite3_exec(db,sql,nil,nil,nil)
+        try #require(result == SQLITE_OK, "\(String(cString:sqlite3_errmsg(db)))")
+    }
+    try execute("""
+        CREATE TABLE pub_storagekit_scopes(id INTEGER PRIMARY KEY,name TEXT);
+        INSERT INTO pub_storagekit_scopes VALUES(1,'root');
+        CREATE TABLE pub_storagekit_relation_101_cover(scope TEXT, block INTEGER, records BLOB, children BLOB,
+            PRIMARY KEY(scope,block)) WITHOUT ROWID;
+        CREATE TABLE publication_blocks AS SELECT * FROM pub_storagekit_relation_101_cover;
+        WITH RECURSIVE r(n) AS (VALUES(0) UNION ALL SELECT n+1 FROM r WHERE n<49999)
+        INSERT INTO pub_storagekit_relation_101_cover SELECT 'root',n/256,jsonb_group_array(jsonb_array(n,'id-'||n) ORDER BY n),
+            jsonb_group_array(jsonb_object('member',n) ORDER BY n) FROM r GROUP BY n/256;
+        """)
+    var previous = PublicationStorage.AddressRuns()
+    var projection = ""
+    for generation in 1...20 {
+        let count = 49_999 + generation
+        let order = [nil] + (0..<count).map(Optional.some)
+        let changes = try BlockChanges(sourceCount:count,positions:order)
+        #expect(changes.changed == [0])
+        let directory = try PublicationStorage.CoverDirectory(changes,previous:previous,source:"pub_",
+            destination:"pub_\(generation)_storagekit_relation_101_cover_changes",old:"root",new:"active")
+        previous = directory.addresses
+        #expect(previous.runs.count == 2)
+        projection = directory.projection
+    }
+    try execute("CREATE VIEW active AS SELECT * FROM publication_blocks WHERE 0 " + projection)
+    let query = """
+        SELECT json_extract(records,'$[64][0]'),json_extract(records,'$[64][1]'),json_extract(children,'$[64].member')
+        FROM active WHERE scope='active' AND block BETWEEN 156 AND 156 LIMIT 1
+        """
+    var statement: OpaquePointer?
+    try #require(sqlite3_prepare_v2(db,query,-1,&statement,nil) == SQLITE_OK)
+    defer { sqlite3_finalize(statement) }
+    try #require(sqlite3_step(statement) == SQLITE_ROW)
+    #expect(sqlite3_column_int(statement,0) == 40_000)
+    #expect(String(cString:sqlite3_column_text(statement,1)) == "id-39980")
+    #expect(sqlite3_column_int(statement,2) == 39_980)
+    #expect(sqlite3_stmt_status(statement,SQLITE_STMTSTATUS_VM_STEP,0) < 100_000)
 }
