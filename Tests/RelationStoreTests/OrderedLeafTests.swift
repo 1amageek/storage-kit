@@ -51,3 +51,19 @@ import Testing
     let next = try OrderedLeaves.unpack(values,after: ("one","028"),limit:30)
     #expect(next.map { $0[0] } == (29...58).map { "0" + String($0) })
 }
+
+@Test func vacantFenceSlotsAreReusedWithoutReordering() throws {
+    let db = try RelationStore(path:":memory:")
+    try db.perform("CREATE TABLE window_leaves(a TEXT,b TEXT,items TEXT,slot INTEGER PRIMARY KEY,UNIQUE(a,b))")
+    for sql in OrderedLeaves.batchStorage { try db.perform(sql) }
+    try db.perform("INSERT INTO window_leaves VALUES('x','a','[]',NULL),('y','b','[]',NULL)")
+    try db.perform("DELETE FROM window_leaves WHERE a='x'")
+    try db.perform("INSERT INTO window_leaves VALUES('a','c','[]',"+OrderedLeaves.vacancy+")")
+    let keys = try db.rows("SELECT slot FROM window_leaves ORDER BY a",limit:2)
+    #expect(keys == [[.integer(1)],[.integer(2)]])
+    try db.perform("UPDATE window_leaves SET items='[[1]]' WHERE a='a'")
+    let values = try db.rows("SELECT json_extract(data,'$[0][2][0][0]') FROM window_pages",limit:1)
+    #expect(values == [[.integer(1)]])
+    try db.perform("DELETE FROM window_leaves")
+    #expect(try db.rows("SELECT page FROM window_pages",limit:1).isEmpty)
+}

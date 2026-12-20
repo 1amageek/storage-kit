@@ -30,8 +30,9 @@ public enum OrderedLeaves {
         let key = adding ? "NEW" : "OLD"
         let select = "SELECT * FROM key_leaves WHERE (upper_order,upper_id)>=(\(key).ordering,\(key).id) ORDER BY upper_order,upper_id LIMIT " + (adding ? "1" : "2")
         let last = adding ? "INSERT INTO leaf_edit SELECT * FROM (SELECT * FROM key_leaves ORDER BY upper_order DESC,upper_id DESC LIMIT 1) WHERE NOT EXISTS(SELECT 1 FROM leaf_edit);" : ""
-        let values = "SELECT json_extract(j.value,'$[0]') AS a,json_extract(j.value,'$[1]') AS b FROM leaf_edit e CROSS JOIN json_each(e.entries) j "
-        let changed = adding ? "UNION ALL SELECT NEW.ordering,NEW.id" : "WHERE json_extract(j.value,'$[1]')<>OLD.id"
+        let slots = (0..<60).map { "("+String($0)+")" }.joined(separator:",")
+        let values = "SELECT json_extract(entries,'$['||column1||'][0]') AS a,json_extract(entries,'$['||column1||'][1]') AS b FROM leaf_edit CROSS JOIN (VALUES"+slots+") WHERE column1<json_array_length(entries) "
+        let changed = adding ? "UNION ALL SELECT NEW.ordering,NEW.id" : "AND b<>OLD.id"
         return "INSERT INTO leaf_edit " + select + ";" + last +
             "DELETE FROM key_leaves WHERE (upper_order,upper_id) IN (SELECT upper_order,upper_id FROM leaf_edit);" +
             "INSERT INTO key_leaves " + partition(values + changed, adding: adding) + ";DELETE FROM leaf_edit;"
@@ -88,5 +89,33 @@ extension OrderedLeaves {
             }
         }
         return result
+    }
+}
+
+extension OrderedLeaves {
+    public static var vacancy:String { "(SELECT slot FROM window_vacancies ORDER BY slot LIMIT 1)" }
+    public static var batchWidth:Int { 12 }
+
+    public static var batchStorage:[String] {
+        let width = String(batchWidth)
+        let empty = "["+Array(repeating:"null",count:batchWidth).joined(separator:",")+"]"
+        let slot = "'$['||((NEW.slot-1)%"+width+")||']'"
+        let value = "json_array(NEW.a,NEW.b,json(NEW.items))"
+        let page = "(NEW.slot-1)/"+width
+        let prior = "(OLD.slot-1)/"+width
+        return [
+            "CREATE TABLE window_pages(page INTEGER PRIMARY KEY,n INTEGER NOT NULL CHECK(n BETWEEN 1 AND "+width+"),data TEXT NOT NULL) STRICT",
+            "CREATE TABLE window_vacancies(slot INTEGER PRIMARY KEY) STRICT",
+            "CREATE TRIGGER fill_slot AFTER INSERT ON window_leaves BEGIN " +
+            "DELETE FROM window_vacancies WHERE slot=NEW.slot; " +
+            "INSERT INTO window_pages VALUES("+page+",1,json_set('"+empty+"',"+slot+","+value+")) " +
+            "ON CONFLICT(page) DO UPDATE SET n=n+1,data=json_set(data,"+slot+","+value+"); END",
+            "CREATE TRIGGER update_slot AFTER UPDATE OF items ON window_leaves BEGIN " +
+            "UPDATE window_pages SET data=json_set(data,"+slot+","+value+") WHERE page="+page+"; END",
+            "CREATE TRIGGER release_slot AFTER DELETE ON window_leaves BEGIN " +
+            "DELETE FROM window_pages WHERE page="+prior+" AND n=1; " +
+            "UPDATE window_pages SET n=n-1,data=json_set(data,'$['||((OLD.slot-1)%"+width+")||']',NULL) WHERE page="+prior+"; " +
+            "INSERT INTO window_vacancies VALUES(OLD.slot); END"
+        ]
     }
 }

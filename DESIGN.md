@@ -168,3 +168,9 @@ Bulk leaves are filled to their 60-key capacity. The same upper fences
 can address a database-defined covering index. Keep member order and
 packed keys aligned after splitting, removing and moving rows. Count
 physical reads at a split as part of each write.
+
+A fixed-capacity batch of ordered fences is a physical scan unit. Each
+live fence has a stable integer slot, independent of order. Reuse freed
+slots before allocating a new one. Remove empty batches. Never walk an
+ancestor chain or renumber subsequent items. Check the scan cost on
+the actual metered backend, including the cost of maintaining batches.
