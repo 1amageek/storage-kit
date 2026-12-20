@@ -1,0 +1,92 @@
+/// A compact covering index for a strict (ordering,id) key. The owner
+/// installs its triggers only after the one-time bulk load. Each edit
+/// rewrites at most two existing leaves. SQLite serializes writers.
+public enum OrderedLeaves {
+    public static var tables: [String] { [
+        "CREATE TABLE key_leaves(upper_order TEXT,upper_id TEXT,entries TEXT NOT NULL,packed TEXT NOT NULL,PRIMARY KEY(upper_order,upper_id)) STRICT, WITHOUT ROWID",
+        "CREATE TABLE leaf_edit(upper_order TEXT,upper_id TEXT,entries TEXT NOT NULL,packed TEXT NOT NULL,PRIMARY KEY(upper_order,upper_id)) STRICT, WITHOUT ROWID"
+    ] }
+
+    // All text fields are non-empty and contain no NUL. Encode with hex
+    // before concatenation so commas and punctuation are unambiguous.
+    public static var page: String {
+        "SELECT packed FROM key_leaves WHERE (upper_order,upper_id)>(?1,?2) ORDER BY upper_order,upper_id LIMIT 2"
+    }
+
+    public static var populate: String {
+        "INSERT INTO key_leaves " + partition("SELECT ordering AS a,id AS b FROM members",bulk: true)
+    }
+
+    private static func partition(_ input: String, bulk: Bool = false) -> String {
+        // Retain the last ordered pair as the searchable upper fence.
+        let width = bulk ? "30" : "(CASE WHEN count(*) OVER ()<=60 THEN 60 ELSE (count(*) OVER ()+1)/2 END)"
+        return "SELECT json_extract(entries,'$[#-1][0]'),json_extract(entries,'$[#-1][1]'),entries,packed FROM (" +
+        "SELECT json_group_array(json_array(a,b) ORDER BY a,b) AS entries,group_concat(hex(a)||'!'||hex(b),',' ORDER BY a,b) AS packed FROM (" +
+        "SELECT a,b,(row_number() OVER (ORDER BY a,b)-1)/" + width + " AS bucket FROM (" + input +
+        ")) GROUP BY bucket)"
+    }
+
+    private static func refresh(adding: Bool) -> String {
+        let key = adding ? "NEW" : "OLD"
+        let select = "SELECT * FROM key_leaves WHERE (upper_order,upper_id)>=(\(key).ordering,\(key).id) ORDER BY upper_order,upper_id LIMIT " + (adding ? "1" : "2")
+        let last = adding ? "INSERT INTO leaf_edit SELECT * FROM (SELECT * FROM key_leaves ORDER BY upper_order DESC,upper_id DESC LIMIT 1) WHERE NOT EXISTS(SELECT 1 FROM leaf_edit);" : ""
+        let values = "SELECT json_extract(j.value,'$[0]') AS a,json_extract(j.value,'$[1]') AS b FROM leaf_edit e CROSS JOIN json_each(e.entries) j "
+        let changed = adding ? "UNION ALL SELECT NEW.ordering,NEW.id" : "WHERE json_extract(j.value,'$[1]')<>OLD.id"
+        return "INSERT INTO leaf_edit " + select + ";" + last +
+            "DELETE FROM key_leaves WHERE (upper_order,upper_id) IN (SELECT upper_order,upper_id FROM leaf_edit);" +
+            "INSERT INTO key_leaves " + partition(values + changed) + ";DELETE FROM leaf_edit;"
+    }
+
+    public static var maintenance: [String] {
+        let add = refresh(adding: true)
+        let remove = refresh(adding: false)
+        return [
+            "CREATE TRIGGER add_key AFTER INSERT ON members BEGIN " + add + " END",
+            "CREATE TRIGGER remove_key AFTER DELETE ON members BEGIN " + remove + " END",
+            "CREATE TRIGGER move_key AFTER UPDATE OF ordering ON members WHEN NEW.ordering<>OLD.ordering BEGIN " + remove + add + " END"
+        ]
+    }
+}
+
+extension OrderedLeaves {
+    public enum Failure: Error { case invalidIndex }
+
+    private static func decode(_ field: ArraySlice<UInt8>) throws(Failure) -> String {
+        guard !field.isEmpty, field.count.isMultiple(of: 2) else { throw .invalidIndex }
+        var bytes = [UInt8]()
+        bytes.reserveCapacity(field.count / 2)
+        var high: UInt8 = 0
+        for (i,digit) in field.enumerated() {
+            let value: UInt8
+            switch digit {
+            case 48...57: value = digit - 48
+            case 65...70: value = digit - 55
+            default: throw .invalidIndex
+            }
+            if i.isMultiple(of: 2) { high = value << 4 }
+            else { bytes.append(high | value) }
+        }
+        let string = String(decoding: bytes, as: UTF8.self)
+        guard string.utf8.elementsEqual(bytes) else { throw .invalidIndex }
+        return string
+    }
+
+    public static func unpack(_ leaves: [String], after cursor: (String,String)?, limit: Int) throws(Failure) -> [[String]] {
+        guard (1...30).contains(limit), leaves.count <= 2 else { throw .invalidIndex }
+        var result = [[String]]()
+        for leaf in leaves {
+            for entry in Array(leaf.utf8).split(separator: 44,omittingEmptySubsequences: false) {
+                guard let separator = entry.firstIndex(of: 33) else { throw .invalidIndex }
+                let order = try decode(entry[..<separator])
+                let id = try decode(entry[(separator+1)...])
+                if let (a,b) = cursor {
+                    if order.utf8.lexicographicallyPrecedes(a.utf8) { continue }
+                    if a.utf8.elementsEqual(order.utf8), !b.utf8.lexicographicallyPrecedes(id.utf8) { continue }
+                }
+                result.append([id,order])
+                if result.count == limit { return result }
+            }
+        }
+        return result
+    }
+}

@@ -153,3 +153,13 @@ A schema owns permanent strict tables and indexes within one SQLite owner.
 Use bound values and a single write transaction. Admission and revision
 checks precede visible changes. A failed batch rolls back dependent changes
 and head together. Immutable publication overlays are migration inputs only.
+
+### Ordered key leaves
+
+A read of at most 30 identifiers seeks the first upper fence strictly
+above the cursor and its successor. Each leaf except the last has 30 to
+60 values. On insertion split a full leaf, on removal combine the affected
+leaf with the next one and repartition locally. No other fence changes.
+A write transaction owns the scratch rows, which must be empty on return.
+Initial bulk indexing may visit every key exactly once. Read the ordered
+key pairs only, with bounded inputs and binary comparison.

@@ -1,0 +1,36 @@
+import RelationStore
+import Testing
+
+@Test func orderedLeavesSurviveSplitsMovesAndRemoval() throws {
+    let db = try RelationStore(path: ":memory:")
+    try db.perform("CREATE TABLE members(id TEXT PRIMARY KEY,ordering TEXT NOT NULL)")
+    try db.perform("CREATE INDEX member_order ON members(ordering,id)")
+    for sql in OrderedLeaves.tables { try db.perform(sql) }
+    try db.perform(OrderedLeaves.populate)
+    for sql in OrderedLeaves.maintenance { try db.perform(sql) }
+    for number in (1...180).reversed() {
+        try db.perform("INSERT INTO members VALUES(?,?)",[.text(String(number)),.text("one")])
+    }
+    try db.perform("UPDATE members SET ordering='two' WHERE id IN ('1','50','88','112')")
+    try db.perform("DELETE FROM members WHERE CAST(id AS INTEGER)%3=1")
+    let count = try db.rows("SELECT count(*) FROM leaf_edit",limit: 1)
+    #expect(count == [[.integer(0)]])
+    let expected = try db.rows("SELECT ordering,id FROM members ORDER BY ordering,id",limit: 200)
+    let actual = try db.rows("SELECT json_extract(value,'$[0]'),json_extract(value,'$[1]') FROM key_leaves CROSS JOIN json_each(entries) ORDER BY upper_order,upper_id,key",limit: 200)
+    #expect(expected == actual)
+    let fences = try db.rows("SELECT json_array_length(entries) FROM key_leaves ORDER BY upper_order,upper_id",limit: 200)
+    for row in fences.dropLast() {
+        guard case .integer(let n) = row.first else { throw RelationStore.Failure.invalid }
+        #expect((30...60).contains(n))
+    }
+    let page = try db.rows(OrderedLeaves.page,[.text(""),.text("")],limit: 2)
+    #expect(page.count == 2)
+}
+
+@Test func strictByteOrderAndDamagedEntry() throws {
+    let result = try OrderedLeaves.unpack(["61!21,61!2C,62!41"],after: ("a","!"),limit: 2)
+    #expect(result == [[",","a"],["A","b"]])
+    #expect(throws: OrderedLeaves.Failure.self) {
+        try OrderedLeaves.unpack(["FF!2C"],after: nil,limit: 2)
+    }
+}
