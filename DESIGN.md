@@ -186,3 +186,8 @@ upper fence in coordinate and identity order. The last fence covers the world.
 A full block splits into two adjacent blocks preserving the original upper bound.
 An overlap seek includes the block containing the upper endpoint. A missing
 owner fails the enclosing transaction. No mutable process-side index is used.
+Within each one-degree latitude strip order by longitude and stable ID.
+Store conservative coordinate and period bounds during the bulk load. An
+edit clears the touched summaries so later queries inspect those blocks.
+When a trailing window slot is freed the integer key allocator already
+reuses it. Keep the free list for internal holes only.

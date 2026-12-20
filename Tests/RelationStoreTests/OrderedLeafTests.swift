@@ -104,8 +104,8 @@ import Testing
     for sql in SpatialBlocks.schema { try db.perform(sql) }
     try db.perform(SpatialBlocks.populate(from:"SELECT null AS point WHERE 0"))
     try db.perform("CREATE TABLE points(id TEXT PRIMARY KEY,lat REAL)")
-    let add = SpatialBlocks.insert(key:"NEW.lat,0,NEW.id",point:"json_array(NEW.id,'',0,NEW.lat,0)")
-    let remove = SpatialBlocks.remove(key:"OLD.lat,0,OLD.id",id:"OLD.id")
+    let add = SpatialBlocks.insert(latitude:"NEW.lat",longitude:"0",id:"NEW.id",point:"json_array(NEW.id,'',0,NEW.lat,0)")
+    let remove = SpatialBlocks.remove(latitude:"OLD.lat",longitude:"0",id:"OLD.id")
     try db.perform("CREATE TRIGGER add_point AFTER INSERT ON points BEGIN "+add+" END")
     try db.perform("CREATE TRIGGER drop_point AFTER DELETE ON points BEGIN "+remove+" END")
     try db.perform("WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<1250) INSERT INTO points SELECT printf('%05d',n),n/10.0-70 FROM seq")
@@ -124,8 +124,29 @@ import Testing
     try db.perform(SpatialBlocks.populate(from:"SELECT json_array('p','g',1,40,120,1,2,1,'x') AS point"))
     #expect(try db.rows("SELECT summary FROM spatial_blocks",limit:1) == [[.text("[40,40,120,120,1,2,1,1]")]])
     try db.perform("CREATE TABLE additions(id TEXT)")
-    let insert = SpatialBlocks.insert(key:"60,100,NEW.id",point:"json_array(NEW.id,'g',1,60,100,1,2,1,'y')")
+    let insert = SpatialBlocks.insert(latitude:"60",longitude:"100",id:"NEW.id",point:"json_array(NEW.id,'g',1,60,100,1,2,1,'y')")
     try db.perform("CREATE TRIGGER add_point AFTER INSERT ON additions BEGIN "+insert+" END")
     try db.perform("INSERT INTO additions VALUES('q')")
     #expect(try db.rows("SELECT summary,json_array_length(points) FROM spatial_blocks",limit:1) == [[.null,.integer(2)]])
+}
+
+@Test func spatialBlocksClusterLongitudeWithinLatitudeBands() throws {
+    let db = try RelationStore(path:":memory:")
+    for sql in SpatialBlocks.schema { try db.perform(sql) }
+    let source = """
+    WITH RECURSIVE seq(n) AS (VALUES(0) UNION ALL SELECT n+1 FROM seq WHERE n<1079)
+    SELECT json_array(printf('%04d',n),'g',0,-0.9+n/2000.0,CASE n%2 WHEN 1 THEN -160 ELSE 160 END,0,2,1,'z') AS point FROM seq
+    """
+    try db.perform(SpatialBlocks.populate(from:source))
+    let result = try db.rows("SELECT summary->>2,summary->>3 FROM spatial_blocks ORDER BY north",limit:2)
+    #expect(result == [[.integer(-160),.integer(-160)],[.integer(160),.integer(160)]])
+}
+
+@Test func trailingSlotsNeedNoExtraVacancyWrite() throws {
+    let db = try RelationStore(path:":memory:")
+    try db.perform("CREATE TABLE window_leaves(a TEXT,b TEXT,items TEXT,slot INTEGER PRIMARY KEY)")
+    for sql in OrderedLeaves.batchStorage { try db.perform(sql) }
+    try db.perform("INSERT INTO window_leaves VALUES('a','a','[]',1),('b','b','[]',2)")
+    try db.perform("DELETE FROM window_leaves WHERE slot=2")
+    #expect(try db.rows("SELECT slot FROM window_vacancies",limit:2).isEmpty)
 }

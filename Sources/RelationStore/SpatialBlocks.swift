@@ -4,6 +4,11 @@
 public enum SpatialBlocks {
     public static let capacity = 600
 
+    // Latitude strips cluster longitudes together inside each strip.
+    private static func band(_ latitude:String) -> String {
+        "(CAST(("+latitude+")+90 AS INTEGER)-90)"
+    }
+
     public static var schema: [String] {
         [
             """
@@ -14,15 +19,15 @@ public enum SpatialBlocks {
             CREATE TRIGGER split_points AFTER UPDATE OF points ON spatial_blocks
             WHEN json_array_length(NEW.points)>600 BEGIN
               INSERT INTO spatial_blocks
-              SELECT json_extract(batch,'$[#-1][3]'),json_extract(batch,'$[#-1][4]'),
+              SELECT \(band("json_extract(batch,'$[#-1][3]')")),json_extract(batch,'$[#-1][4]'),
                      json_extract(batch,'$[#-1][0]'),batch,NULL FROM (
                 SELECT json_group_array(json(value)) AS batch FROM (
                   SELECT value FROM json_each(NEW.points)
-                  ORDER BY value->>3,value->>4,value->>0 LIMIT 300));
+                  ORDER BY \(band("value->>3")),value->>4,value->>0 LIMIT 300));
               UPDATE spatial_blocks SET summary=NULL,points=(
                 SELECT json_group_array(json(value)) FROM (
                   SELECT value FROM json_each(NEW.points)
-                  ORDER BY value->>3,value->>4,value->>0 LIMIT -1 OFFSET 300))
+                  ORDER BY \(band("value->>3")),value->>4,value->>0 LIMIT -1 OFFSET 300))
               WHERE (north,east,fence)=(NEW.north,NEW.east,NEW.fence);
             END
             """
@@ -34,7 +39,7 @@ public enum SpatialBlocks {
         """
         INSERT INTO spatial_blocks
         WITH ranked AS (
-          SELECT point,row_number() OVER(ORDER BY point->>3,point->>4,point->>0) AS n
+          SELECT point,row_number() OVER(ORDER BY \(band("point->>3")),point->>4,point->>0) AS n
           FROM (\(records)) WHERE point->>3 IS NOT NULL
         ), batches AS (
           SELECT (n-1)/540 AS bucket,json_group_array(json(point) ORDER BY n) AS batch,
@@ -42,19 +47,19 @@ public enum SpatialBlocks {
                             max(point->>5),min(point->>6),max(point->>7),count(*)) AS summary
           FROM ranked GROUP BY 1
         )
-        SELECT batch->>'$[#-1][3]',batch->>'$[#-1][4]',batch->>'$[#-1][0]',batch,summary
+        SELECT \(band("batch->>'$[#-1][3]'")),batch->>'$[#-1][4]',batch->>'$[#-1][0]',batch,summary
         FROM batches WHERE bucket<(SELECT max(bucket) FROM batches)
         UNION ALL SELECT 91,181,'',coalesce((SELECT batch FROM batches ORDER BY bucket DESC LIMIT 1),'[]'),(SELECT summary FROM batches ORDER BY bucket DESC LIMIT 1)
         """
     }
 
-    private static func owner(_ key: String) -> String {
+    private static func owner(_ latitude:String,_ longitude:String,_ id:String) -> String {
         "(north,east,fence)=(SELECT north,east,fence FROM spatial_blocks WHERE (north,east,fence)>=( " +
-        key + ") ORDER BY north,east,fence LIMIT 1)"
+        band(latitude) + "," + longitude + "," + id + ") ORDER BY north,east,fence LIMIT 1)"
     }
 
-    public static func insert(key:String, point:String) -> String {
-        "UPDATE spatial_blocks SET summary=NULL,points=json_insert(points,'$[#]',json("+point+")) WHERE " + owner(key) +
+    public static func insert(latitude:String, longitude:String, id:String, point:String) -> String {
+        "UPDATE spatial_blocks SET summary=NULL,points=json_insert(points,'$[#]',json("+point+")) WHERE " + owner(latitude,longitude,id) +
         "; SELECT CASE WHEN changes()!=1 THEN RAISE(ABORT,'missing spatial owner') END;"
     }
 
@@ -62,17 +67,17 @@ public enum SpatialBlocks {
         "(SELECT column1 AS pos FROM (VALUES " + (0..<capacity).map { "(" + String($0) + ")" }.joined(separator:",") + "))"
     }
 
-    public static func remove(key:String, id:String) -> String {
+    public static func remove(latitude:String, longitude:String, id:String) -> String {
         """
         UPDATE spatial_blocks SET summary=NULL,points=json_remove(points,coalesce((
           SELECT '$['||pos||']' FROM \(positions) WHERE pos<json_array_length(points) AND json_extract(points,'$['||pos||'][0]')=\(id)
-        ),RAISE(ABORT,'missing point'))) WHERE \(owner(key));
+        ),RAISE(ABORT,'missing point'))) WHERE \(owner(latitude,longitude,id));
         SELECT CASE WHEN changes()!=1 THEN RAISE(ABORT,'missing spatial owner') END;
         """
     }
 
     /// Include the first block straddling the high end, but no later blocks.
     public static func range(south:String,north:String) -> String {
-        "spatial_blocks WHERE north BETWEEN ("+south+") AND coalesce((SELECT min(north) FROM spatial_blocks WHERE north>=("+north+")),91)"
+        "spatial_blocks WHERE north BETWEEN ("+band(south)+") AND coalesce((SELECT min(north) FROM spatial_blocks WHERE north>=("+band(north)+")),91)"
     }
 }

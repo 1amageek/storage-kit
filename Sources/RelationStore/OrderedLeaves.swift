@@ -160,7 +160,7 @@ extension OrderedLeaves {
             "CREATE TRIGGER release_slot AFTER DELETE ON window_leaves BEGIN " +
             "DELETE FROM window_pages WHERE page="+prior+" AND n=1; " +
             "UPDATE window_pages SET n=n-1,data=json_set(data,'$['||((OLD.slot-1)%"+width+")||']',NULL) WHERE page="+prior+"; " +
-            "INSERT INTO window_vacancies VALUES(OLD.slot); END"
+            "INSERT INTO window_vacancies SELECT OLD.slot WHERE EXISTS(SELECT 1 FROM window_leaves WHERE slot>OLD.slot); END"
         ]
     }
 }
