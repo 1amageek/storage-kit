@@ -17,9 +17,9 @@ public enum OrderedLeaves {
         "INSERT INTO key_leaves " + partition("SELECT ordering AS a,id AS b FROM members",bulk: true)
     }
 
-    private static func partition(_ input: String, bulk: Bool = false) -> String {
+    private static func partition(_ input: String, bulk: Bool = false, adding: Bool = false) -> String {
         // Retain the last ordered pair as the searchable upper fence.
-        let width = bulk ? "30" : "(CASE WHEN count(*) OVER ()<=60 THEN 60 ELSE (count(*) OVER ()+1)/2 END)"
+        let width = bulk ? "60" : "(SELECT CASE WHEN n<=60 THEN 60 ELSE (n+1)/2 END FROM (SELECT coalesce(sum(json_array_length(entries)),0)" + (adding ? "+1" : "-1") + " AS n FROM leaf_edit))"
         return "SELECT json_extract(entries,'$[#-1][0]'),json_extract(entries,'$[#-1][1]'),entries,packed FROM (" +
         "SELECT json_group_array(json_array(a,b) ORDER BY a,b) AS entries,group_concat(hex(a)||'!'||hex(b),',' ORDER BY a,b) AS packed FROM (" +
         "SELECT a,b,(row_number() OVER (ORDER BY a,b)-1)/" + width + " AS bucket FROM (" + input +
@@ -34,7 +34,7 @@ public enum OrderedLeaves {
         let changed = adding ? "UNION ALL SELECT NEW.ordering,NEW.id" : "WHERE json_extract(j.value,'$[1]')<>OLD.id"
         return "INSERT INTO leaf_edit " + select + ";" + last +
             "DELETE FROM key_leaves WHERE (upper_order,upper_id) IN (SELECT upper_order,upper_id FROM leaf_edit);" +
-            "INSERT INTO key_leaves " + partition(values + changed) + ";DELETE FROM leaf_edit;"
+            "INSERT INTO key_leaves " + partition(values + changed, adding: adding) + ";DELETE FROM leaf_edit;"
     }
 
     public static var maintenance: [String] {

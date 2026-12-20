@@ -163,3 +163,8 @@ leaf with the next one and repartition locally. No other fence changes.
 A write transaction owns the scratch rows, which must be empty on return.
 Initial bulk indexing may visit every key exactly once. Read the ordered
 key pairs only, with bounded inputs and binary comparison.
+
+Bulk leaves are filled to their 60-key capacity. The same upper fences
+can address a database-defined covering index. Keep member order and
+packed keys aligned after splitting, removing and moving rows. Count
+physical reads at a split as part of each write.

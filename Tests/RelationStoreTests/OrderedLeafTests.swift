@@ -34,3 +34,20 @@ import Testing
         try OrderedLeaves.unpack(["FF!2C"],after: nil,limit: 2)
     }
 }
+
+@Test func bulkLeavesFillAndSplitInOrder() throws {
+    let db = try RelationStore(path: ":memory:")
+    try db.perform("CREATE TABLE members(id TEXT PRIMARY KEY,ordering TEXT NOT NULL)")
+    try db.perform("WITH RECURSIVE r(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM r WHERE i<120) INSERT INTO members SELECT printf('%03d',i),'one' FROM r")
+    for sql in OrderedLeaves.tables + [OrderedLeaves.populate] + OrderedLeaves.maintenance { try db.perform(sql) }
+    let count = try db.rows("SELECT count(*) FROM key_leaves",limit: 1)
+    #expect(count == [[.integer(2)]])
+    try db.perform("INSERT INTO members VALUES('000','one')")
+    let rows = try db.rows(OrderedLeaves.page,[.text("one"),.text("028")],limit:2)
+    let values = try rows.map { row in
+        guard case .text(let value) = row.first else { throw RelationStore.Failure.invalid }
+        return value
+    }
+    let next = try OrderedLeaves.unpack(values,after: ("one","028"),limit:30)
+    #expect(next.map { $0[0] } == (29...58).map { "0" + String($0) })
+}
