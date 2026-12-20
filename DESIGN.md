@@ -138,3 +138,11 @@ a lower deployment target. The harness supplies the host deployment target only
 to its test build. The package's macOS 15 product declaration and consumer builds
 remain unchanged. This lane proves host execution, not runtime compatibility on
 every older supported OS. Compiler/linker warnings remain failures.
+
+## Immutable relation publication
+
+StoragePublication is a native preparation adapter. It compiles checked
+relation and key overlays to bounded transactions for the existing SQLite
+owner. Only authenticated frame execution can mutate a generation.
+The read wire remains read-only. Test real SQLite, interrupted cursors,
+retained blocks, deleted tails, continuation and changed-range boundaries.
