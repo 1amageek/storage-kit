@@ -191,3 +191,6 @@ Store conservative coordinate and period bounds during the bulk load. An
 edit clears the touched summaries so later queries inspect those blocks.
 When a trailing window slot is freed the integer key allocator already
 reuses it. Keep the free list for internal holes only.
+Keep point arrays in fence order on every insert so a split can slice two
+ordered halves without a temporary SQL sort. Test out-of-order arrivals and
+the split at the 601st point under the same write and read ceilings.

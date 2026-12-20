@@ -152,3 +152,18 @@ import Testing
     try db.perform("DELETE FROM window_leaves WHERE slot=2")
     #expect(try db.rows("SELECT slot FROM window_vacancies",limit:2).isEmpty)
 }
+
+@Test func spatialEditsPreserveOrderBeforeAndAfterSplitting() throws {
+    let db = try RelationStore(path:":memory:")
+    for sql in SpatialBlocks.schema { try db.perform(sql) }
+    try db.perform(SpatialBlocks.populate(from:"SELECT null AS point WHERE 0"))
+    try db.perform("CREATE TABLE arrivals(id TEXT)")
+    let add = SpatialBlocks.insert(latitude:"35",longitude:"139",id:"NEW.id",point:"json_array(NEW.id,'g',1,35,139)")
+    try db.perform("CREATE TRIGGER locate AFTER INSERT ON arrivals BEGIN "+add+" END")
+    try db.perform("INSERT INTO arrivals VALUES('003'),('001'),('002')")
+    #expect(try db.rows("SELECT points->>'$[1][0]' FROM spatial_blocks",limit:1) == [[.text("002")]])
+    try db.perform("WITH RECURSIVE seq(n) AS (VALUES(601) UNION ALL SELECT n-1 FROM seq WHERE n>4) INSERT INTO arrivals SELECT printf('%03d',n) FROM seq")
+    try db.perform("INSERT INTO arrivals VALUES('050a')")
+    let edges = try db.rows("SELECT points->>'$[0][0]',points->>'$[#-1][0]',json_array_length(points) FROM spatial_blocks ORDER BY north,east,fence",limit:2)
+    #expect(edges == [[.text("001"),.text("300"),.integer(301)],[.text("301"),.text("601"),.integer(301)]])
+}
