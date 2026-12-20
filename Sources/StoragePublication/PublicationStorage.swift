@@ -130,7 +130,6 @@ public enum PublicationStorage {
             }
             guard let keys = pages else { throw Failure.invalidStore }
             layers = try layers.extending(keys,exclusions:excluded,projection:rule)
-            if hasParent { flat = layers.mount(keys,width:rule.width) }
         }
         let direct = prefix + (pages == nil ? "storagekit_kv" : "storagekit_direct")
         let visible = pages.map { " WHERE CASE WHEN key>=X'\($0.current)' AND key<X'\($0.current)FF' THEN length(value)>0 ELSE 1 END" } ?? ""
@@ -142,9 +141,7 @@ public enum PublicationStorage {
             "CREATE VIEW \(prefix)storagekit_conflicts AS SELECT * FROM \(root)storagekit_conflicts",
             "CREATE VIEW \(prefix)storagekit_conflict_versions AS SELECT * FROM \(root)storagekit_conflict_versions"
         ]
-        if let flat {
-            schema += flat.views
-        } else {
+        if layers.leaves.count <= 1 {
             schema.insert(
             """
             CREATE VIEW \(direct) AS SELECT key,value FROM \(delta) \(visible)
@@ -292,7 +289,13 @@ public enum PublicationStorage {
                 values.append(value)
                 size += value.utf8.count + 1
             }
-            try emitValues(differential ? ["CREATE VIEW \(prefix)\(table) AS " + relation.rows()] : [])
+            var close = differential ? ["CREATE VIEW \(prefix)\(table) AS " + relation.rows()] : []
+            if i == 1, layers.leaves.count > 1, let pages, let transformation {
+                let resolved = layers.mount(pages,width:transformation.width,parents:relation.addresses)
+                flat = resolved
+                close += resolved.views
+            }
+            try emitValues(close)
             if differential {
                 if i > 1 { childRows[i] = "(" + relation.rows(forParent:true) + ")" }
             }

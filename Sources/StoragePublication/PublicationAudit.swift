@@ -14,7 +14,7 @@ public enum PublicationAudit {
         var query: OpaquePointer?
         defer { sqlite3_finalize(items); sqlite3_finalize(query) }
         let keys = """
-        SELECT key,value FROM expected.kv_store WHERE instr(key,'|\(family)')>0
+        SELECT key,value FROM expected.kv_store WHERE instr(key,'|\(family)')>0 OR instr(key,'|ids:')>0
         UNION ALL SELECT key,NULL FROM foundation.kv_store WHERE instr(key,'|\(family)')>0
         """
         let point = sql.replacingOccurrences(of:"@",with:prefix)
@@ -35,7 +35,8 @@ public enum PublicationAudit {
                       try restore(Data(bytes:result,count:Int(sqlite3_column_bytes(query,0)))) == Data(bytes:source,count:Int(sqlite3_column_bytes(items,1))) else { throw Failure.mismatch }
             }
             guard sqlite3_step(query) == SQLITE_DONE,
-                  sqlite3_stmt_status(query,SQLITE_STMTSTATUS_FULLSCAN_STEP,1) <= 128 else { throw Failure.mismatch }
+                  sqlite3_stmt_status(query,SQLITE_STMTSTATUS_FULLSCAN_STEP,1) <= 128,
+                  sqlite3_stmt_status(query,SQLITE_STMTSTATUS_VM_STEP,1) < 50_000 else { throw Failure.mismatch }
             probes += 1
         }
         print("Verified \(probes) posting point reads and misses")

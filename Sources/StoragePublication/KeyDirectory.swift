@@ -26,7 +26,7 @@ extension PublicationStorage {
             return result
         }
 
-        func mount(_ keys: StableKeys, width: Int) -> (views:[String],point:String) {
+        func mount(_ keys: StableKeys, width: Int, parents: AddressRuns) -> (views:[String],point:String) {
             let end = keys.current.count/2+1
             let current = keys.namespace
             let destination = keys.prefix+"changes"
@@ -46,9 +46,21 @@ extension PublicationStorage {
                 let shadows = newer.map { "NOT EXISTS(SELECT 1 FROM \($0.0) d WHERE d.key=CAST(X'\($0.1)'||\(suffix) AS BLOB))" }.joined(separator:" AND ")
                 let descriptor = leaf.descriptor.map { String(format:"%02X",$0) }.joined()
                 let start = "(CAST(substr(k.key,\(end+4)) AS INTEGER)*\(width))"
+                // Bound each primary-key seek before applying the display offset.
+                // A predicate on the union's computed rank scans the whole parent.
+                let owners = Dictionary(grouping:parents.runs,by: \.table)
+                let fragments = owners.keys.sorted().map { owner in
+                    let spans = owners[owner,default:[]].map { "[\($0.first-1),\($0.last),\($0.shift)]" }.joined(separator:",")
+                    return """
+                    SELECT p.c0+(r.value->>2) AS slot,p.c1 AS id
+                    FROM json_each('[\(spans)]') r CROSS JOIN \(owner) p
+                    WHERE p.scope=1 AND p.c0>=max(r.value->>0,\(start))-(r.value->>2)
+                     AND p.c0<min(r.value->>1,\(start)+\(width))-(r.value->>2)
+                    """
+                }
                 let ids = """
-                (SELECT printf('%08d',length(CAST(group_concat(p.c1,char(0) ORDER BY p.c0) AS BLOB)))||group_concat(p.c1,char(0) ORDER BY p.c0)
-                 FROM \(keys.prefix)storagekit_relation_101 p WHERE p.scope=1 AND p.c0>=\(start) AND p.c0<\(start)+\(width))
+                (SELECT printf('%08d',length(CAST(group_concat(id,char(0) ORDER BY slot) AS BLOB)))||group_concat(id,char(0) ORDER BY slot)
+                 FROM (\(fragments.joined(separator:" UNION ALL "))))
                 """
                 let body = """
                 CAST(X'\(descriptor)'|| CASE WHEN substr(k.key,\(end),4)=X'6964733A' THEN X'53494431'||\(ids) ELSE X'' END || k.value AS BLOB)
