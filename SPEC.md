@@ -70,3 +70,14 @@ The local measurement host imports a trusted snapshot through a read-only
 handle in bounded batches. It executes the same compiled mutation and
 value checks as the serving host. A preview aborts even after successful
 verification. Malformed data and partial writes abort the transaction.
+
+### Bounded hosted reads and contributions
+
+A key page selects lengths before projecting values in key order. Explicit keys
+preserve order, repeated keys and misses. Limits are 128 range entries, 16
+explicit keys, 1 MiB per value and 2 MiB total. An excess must be detectable
+without returning the excess bytes. A membership projection accepts up to 64
+ordered text identifiers. A flag contribution derives the difference of two
+predicates over the prior and merged masks in SQLite. The caller holds one
+transaction through the contribution and state update. All identifiers and
+predicates are checked during compilation.

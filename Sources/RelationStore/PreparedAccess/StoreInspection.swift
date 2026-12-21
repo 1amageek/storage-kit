@@ -20,12 +20,47 @@ public enum StoreInspection {
     public static var value:RelationDefinition.Operation {
         .init("SELECT value FROM storagekit_metadata WHERE key=?")
     }
-    public static func keys(after:Bool) -> RelationDefinition.Operation {
-        .init("SELECT key, length(value) AS bytes FROM storagekit_kv WHERE key " +
-              (after ? ">" : ">=") + " ? AND key < ? ORDER BY key LIMIT 128")
+}
+
+extension StoreInspection {
+    /// Projects a bounded key range, withholding values beyond the page budget.
+    public static func page(after: Bool) -> RelationDefinition.Operation {
+        let comparison = after ? ">" : ">="
+        return projection("""
+            SELECT key AS identifier, lower(hex(key)) AS requested, length(value) AS bytes, key AS position
+            FROM storagekit_kv WHERE key \(comparison) ? AND key < ? ORDER BY key LIMIT 128
+            """)
     }
-    public static func prefix(_ bytes:Int) throws -> RelationDefinition.Operation {
-        guard (1...1048576).contains(bytes) else { throw RelationDefinition.Failure.invalidOperation }
-        return .init("SELECT substr(value,1,\(bytes+1)) AS value, length(value) AS bytes FROM storagekit_kv WHERE key=?")
+
+    /// Looks up up to sixteen ordered hexadecimal keys, including missing keys.
+    public static var requestedValues: RelationDefinition.Operation {
+        projection("""
+            SELECT unhex(j.value) AS identifier, j.value AS requested,
+                   coalesce(length(k.value),0) AS bytes, j.key AS position
+            FROM json_each(?) j LEFT JOIN storagekit_kv k ON k.key=unhex(j.value)
+            ORDER BY j.key LIMIT 16
+            """)
+    }
+
+    /// Projects a small inspection using one primary-key lookup per requested key.
+    public static var smallValues: RelationDefinition.Operation {
+        .init("""
+            SELECT j.value AS key, coalesce(length(k.value),0) AS bytes,
+                   CASE WHEN length(k.value)<=65536 THEN k.value END AS value
+            FROM json_each(?) j LEFT JOIN storagekit_kv k ON k.key=unhex(j.value)
+            ORDER BY j.key LIMIT 16
+            """)
+    }
+
+    private static func projection(_ source: String) -> RelationDefinition.Operation {
+        .init("""
+            WITH selected AS MATERIALIZED (\(source)),
+            sized AS (SELECT *,sum(bytes) OVER (ORDER BY position ROWS UNBOUNDED PRECEDING) AS consumed FROM selected)
+            SELECT requested AS key,bytes,
+                   CASE WHEN bytes<=1048576 AND consumed<=2097152 THEN
+                      (SELECT value FROM storagekit_kv WHERE key=sized.identifier)
+                   END AS value
+            FROM sized ORDER BY position
+            """)
     }
 }
