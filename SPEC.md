@@ -33,3 +33,12 @@ retain their meaning. A populated histogram covers every member exactly once
 and only represents single intervals. A split, delete, insert, rollback or
 bulk import must maintain this property. Absent, oversized or incomplete
 coverage requires exact evaluation. Never maintain a second spatial tree.
+
+Cloudflare activation must compile the complete edit trigger graph within
+workerd's statement budget. Share one ordinal scan for bounds and frequencies. Keep
+the ordered literal enumeration of the read path unchanged.
+
+The edit path certifies uniform blocks in one scan. Mixed edits use a
+bounded grouping of at most 32 points, otherwise invalidate the optional
+frequency value. Build-time grouping can inspect the full leaf. Seek the
+ordered insertion offset by binary search. Split only at 601 entries.

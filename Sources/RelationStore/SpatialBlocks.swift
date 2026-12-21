@@ -24,13 +24,25 @@ public enum SpatialBlocks {
         """
     }
 
-    private static var bounds: String {
+    private static func bounds(_ positions: String) -> String {
         func value(_ i:Int) -> String { "json_extract(batch,'$['||pos||'][\(i)]')" }
         return """
         (SELECT json_array(min(\(value(3))),max(\(value(3))),min(\(value(4))),max(\(value(4))),
-                           max(\(value(5))),min(\(value(6))),max(\(value(7))),count(*),json(\(frequencies(in:"batch",positions:positions))))
+                           max(\(value(5))),min(\(value(6))),max(\(value(7))),count(*),
+                           CASE WHEN min(\(value(7)))=1 AND max(\(value(7)))=1 THEN
+                             CASE WHEN min(\(value(1)))=max(\(value(1))) AND min(\(value(5)))=max(\(value(5)))
+                                        AND min(\(value(6)))=max(\(value(6)))
+                                  THEN json_array(json_array(min(\(value(1))),min(\(value(5))),min(\(value(6))),count(*)))
+                                  WHEN count(*)<=32 THEN json(\(frequencies(in:"batch",positions:ordinals(32))))
+                             END END)
          FROM \(positions) WHERE pos<json_array_length(batch))
         """
+    }
+
+    // Limit the size of the complete trigger program compiled for every
+    // update. A split only visits the 301 possible entries on either side.
+    private static var splitPositions: String {
+        ordinals(301)
     }
 
     public static var schema: [String] {
@@ -44,12 +56,12 @@ public enum SpatialBlocks {
             WHEN json_array_length(NEW.points)>600 BEGIN
               INSERT INTO spatial_blocks
               SELECT \(band("json_extract(batch,'$[#-1][3]')")),json_extract(batch,'$[#-1][4]'),
-                     json_extract(batch,'$[#-1][0]'),batch,\(bounds) FROM (
-                SELECT (SELECT json_group_array(jsonb_extract(data,'$['||pos||']')) FROM \(positions) WHERE pos<300) AS batch
-                FROM (SELECT jsonb(NEW.points) AS data LIMIT -1 OFFSET 0));
+                     json_extract(batch,'$[#-1][0]'),batch,\(bounds(splitPositions)) FROM (
+                SELECT (SELECT json_group_array(jsonb_extract(data,'$['||pos||']')) FROM \(splitPositions) WHERE pos<300) AS batch
+                FROM (SELECT jsonb(NEW.points) AS data LIMIT -1 OFFSET 0) LIMIT -1 OFFSET 0);
               UPDATE spatial_blocks SET (points,summary)=(
-                SELECT batch,\(bounds) FROM (SELECT (
-                SELECT (SELECT json_group_array(jsonb_extract(data,'$['||(pos+300)||']')) FROM \(positions) WHERE pos<=300)
+                SELECT batch,\(bounds(splitPositions)) FROM (SELECT (
+                SELECT (SELECT json_group_array(jsonb_extract(data,'$['||(pos+300)||']')) FROM \(splitPositions) WHERE pos<=300)
                 FROM (SELECT jsonb(NEW.points) AS data LIMIT -1 OFFSET 0)) AS batch LIMIT -1 OFFSET 0))
               WHERE (north,east,fence)=(NEW.north,NEW.east,NEW.fence);
             END
@@ -87,22 +99,30 @@ public enum SpatialBlocks {
         // Maintain the sort invariant within the one owning block. Positions
         // are literal ordinals, including the new slot for a pending split.
         let key = "("+band(latitude)+","+longitude+","+id+")"
-        func existing(_ index:String) -> String {
-            let entry = "points->'$["+index+"]'"
+        func existing(_ entry:String) -> String {
             return "("+band("("+entry+")->>3")+",("+entry+")->>4,("+entry+")->>0)"
         }
-        let prior = "(\(band("json_extract(data,'$['||pos||'][3]')")),json_extract(data,'$['||pos||'][4]'),json_extract(data,'$['||pos||'][0]'))"
+        // Find the insertion boundary without a second linear traversal.
+        let before = existing("jsonb_extract(data,'$['||((lo+hi)/2)||']')")+"<"+key
+        let insertion = """
+        WITH RECURSIVE search(lo,hi) AS (
+          SELECT 0,n UNION ALL
+          SELECT CASE WHEN \(before) THEN (lo+hi)/2+1 ELSE lo END,
+                 CASE WHEN \(before) THEN hi ELSE (lo+hi)/2 END
+          FROM search WHERE lo<hi
+        ) SELECT lo FROM search WHERE lo=hi
+        """
         return """
         UPDATE spatial_blocks SET (points,summary)=(
-                SELECT batch,\(bounds) FROM (SELECT (
+                SELECT batch,\(bounds(positions)) FROM (SELECT (
           SELECT CASE
-            WHEN n=0 OR \(existing("#-1"))<\(key) THEN json_insert(points,'$[#]',json(item))
-            WHEN \(key)<\(existing("0")) THEN '['||item||','||substr(points,2)
+            WHEN n=0 OR \(existing("points->'$[#-1]'"))<\(key) THEN json_insert(points,'$[#]',json(item))
+            WHEN \(key)<\(existing("points->'$[0]'")) THEN '['||item||','||substr(points,2)
             ELSE (
               SELECT (SELECT json_group_array(CASE WHEN pos=atIndex THEN jsonb(item)
                   ELSE jsonb_extract(data,'$['||(pos-(pos>atIndex))||']') END)
                 FROM \(ordinals(capacity+1)) WHERE pos<=n)
-              FROM (SELECT (SELECT count(*) FROM \(positions) WHERE pos<n AND \(prior)<\(key)) AS atIndex
+              FROM (SELECT (\(insertion)) AS atIndex
                     LIMIT -1 OFFSET 0))
             END
           FROM (SELECT jsonb(points) AS data,json_array_length(points) AS n,json(\(point)) AS item LIMIT -1 OFFSET 0)
@@ -119,7 +139,7 @@ public enum SpatialBlocks {
 
     public static func remove(latitude:String, longitude:String, id:String) -> String {
         """
-        UPDATE spatial_blocks SET (points,summary)=(SELECT batch,\(bounds) FROM (SELECT json_remove(points,coalesce((
+        UPDATE spatial_blocks SET (points,summary)=(SELECT batch,\(bounds(positions)) FROM (SELECT json_remove(points,coalesce((
           SELECT '$['||pos||']' FROM \(positions) WHERE pos<json_array_length(points) AND json_extract(points,'$['||pos||'][0]')=\(id)
         ),RAISE(ABORT,'missing point'))) AS batch LIMIT -1 OFFSET 0)) WHERE \(owner(latitude,longitude,id));
         SELECT CASE WHEN changes()!=1 THEN RAISE(ABORT,'missing spatial owner') END;
