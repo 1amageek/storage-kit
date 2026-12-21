@@ -24,3 +24,12 @@ one another. Reinstalling a path is idempotent.
 The trusted SQLite migration may explicitly request planner statistics
 for a populated layout. Only that schema operation can issue ANALYZE.
 A normal insert, new partition or public read never refreshes statistics.
+
+## Interval frequency coverage
+
+Maintain an optional bounded histogram of (group, first, last, multiplicity)
+in the same spatial record as its bounds. The leading eight summary fields
+retain their meaning. A populated histogram covers every member exactly once
+and only represents single intervals. A split, delete, insert, rollback or
+bulk import must maintain this property. Absent, oversized or incomplete
+coverage requires exact evaluation. Never maintain a second spatial tree.

@@ -122,12 +122,12 @@ import Testing
     let db = try RelationStore(path:":memory:")
     for sql in SpatialBlocks.schema { try db.perform(sql) }
     try db.perform(SpatialBlocks.populate(from:"SELECT json_array('p','g',1,40,120,1,2,1,'x') AS point"))
-    #expect(try db.rows("SELECT summary FROM spatial_blocks",limit:1) == [[.text("[40,40,120,120,1,2,1,1]")]])
+    #expect(try db.rows("SELECT summary FROM spatial_blocks",limit:1) == [[.text(#"[40,40,120,120,1,2,1,1,[["g",1,2,1]]]"#)]])
     try db.perform("CREATE TABLE additions(id TEXT)")
     let insert = SpatialBlocks.insert(latitude:"60",longitude:"100",id:"NEW.id",point:"json_array(NEW.id,'g',1,60,100,1,2,1,'y')")
     try db.perform("CREATE TRIGGER add_point AFTER INSERT ON additions BEGIN "+insert+" END")
     try db.perform("INSERT INTO additions VALUES('q')")
-    #expect(try db.rows("SELECT summary,json_array_length(points) FROM spatial_blocks",limit:1) == [[.text("[40,60,100,120,1,2,1,2]"),.integer(2)]])
+    #expect(try db.rows("SELECT summary,json_array_length(points) FROM spatial_blocks",limit:1) == [[.text(#"[40,60,100,120,1,2,1,2,[["g",1,2,2]]]"#),.integer(2)]])
 }
 
 @Test func spatialBlocksClusterLongitudeWithinLatitudeBands() throws {

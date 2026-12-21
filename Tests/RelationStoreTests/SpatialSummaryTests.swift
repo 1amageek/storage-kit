@@ -13,7 +13,7 @@ import Testing
     try db.perform("CREATE TRIGGER drop_point AFTER DELETE ON places BEGIN "+remove+" END")
     func check(_ n:Int64) throws {
         let totals = try db.rows("""
-        SELECT count(*),sum(json_array_length(points)),sum(summary IS (
+        SELECT count(*),sum(json_array_length(points)),sum(json_extract(summary,'$[8][0][3]')=json_array_length(points) AND json_remove(summary,'$[8]') IS (
           SELECT json_array(min(value->>3),max(value->>3),min(value->>4),max(value->>4),
             max(value->>5),min(value->>6),max(value->>7),count(*)) FROM json_each(points)))
         FROM spatial_blocks
@@ -45,4 +45,25 @@ import Testing
     for (value, expected) in [("[0,1,175,179,1,2,1,2]",1),("[0,1,-179,-175,1,2,1,2]",1),("[0,1,-179,179,1,2,1,2]",0),("[0,11,175,179,1,2,1,2]",0),("null",0)] {
         #expect(try db.rows(sql,[.text(value)],limit:1) == [[.integer(Int64(expected))]])
     }
+}
+
+@Test func certifiedFrequenciesCoverOnlySingleIntervals() throws {
+    let db = try RelationStore(path: ":memory:")
+    for sql in SpatialBlocks.schema { try db.perform(sql) }
+    try db.perform(SpatialBlocks.populate(from: """
+        SELECT json_array('x','one',0,10,20,3,7,1) point
+        UNION ALL SELECT json_array('y','one',1,11,20,3,7,1)
+        UNION ALL SELECT json_array('z','two',1,12,20,5,9,1)
+        """))
+    let query = "SELECT json_extract(summary,'$[8]') FROM spatial_blocks"
+    #expect(try db.rows(query,limit:1) == [[.text(#"[["one",3,7,2],["two",5,9,1]]"#)]])
+    try db.perform("CREATE TABLE edits(key TEXT)")
+    let add = SpatialBlocks.insert(latitude:"10",longitude:"22",id:"NEW.key",point:"json_array(NEW.key,'one',1,10,22,3,7,2)")
+    let drop = SpatialBlocks.remove(latitude:"10",longitude:"22",id:"OLD.key")
+    try db.perform("CREATE TRIGGER add_edit AFTER INSERT ON edits BEGIN "+add+" END")
+    try db.perform("CREATE TRIGGER remove_edit AFTER DELETE ON edits BEGIN "+drop+" END")
+    try db.perform("INSERT INTO edits VALUES('gap')")
+    #expect(try db.rows("SELECT summary->>8 IS NULL FROM spatial_blocks",limit:1) == [[.integer(1)]])
+    try db.perform("DELETE FROM edits")
+    #expect(try db.rows(query,limit:1) == [[.text(#"[["one",3,7,2],["two",5,9,1]]"#)]])
 }

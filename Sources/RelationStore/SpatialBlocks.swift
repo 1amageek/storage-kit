@@ -11,11 +11,24 @@ public enum SpatialBlocks {
 
     // Keep summary and points in the same write. No additional table reads
     // or trigger recursion are needed to repair either side of a split.
+    /// Returning NULL forces exact evaluation. The extra group detects overflow.
+    public static func frequencies(in batch: String, positions: String) -> String {
+        func field(_ index: Int) -> String { "json_extract(\(batch),'$['||pos||'][\(index)]')" }
+        return """
+        (SELECT CASE WHEN count(*) BETWEEN 1 AND 32 AND min(single)=1
+           THEN json_group_array(json_array(category,lo,hi,n)) END
+         FROM (SELECT \(field(1)) AS category,\(field(5)) AS lo,\(field(6)) AS hi,
+                      count(*) AS n,min(coalesce(\(field(7))=1,0)) AS single
+               FROM \(positions) WHERE pos<json_array_length(\(batch))
+               GROUP BY 1,2,3 ORDER BY 1,2,3 LIMIT 33))
+        """
+    }
+
     private static var bounds: String {
         func value(_ i:Int) -> String { "json_extract(batch,'$['||pos||'][\(i)]')" }
         return """
         (SELECT json_array(min(\(value(3))),max(\(value(3))),min(\(value(4))),max(\(value(4))),
-                           max(\(value(5))),min(\(value(6))),max(\(value(7))),count(*))
+                           max(\(value(5))),min(\(value(6))),max(\(value(7))),count(*),json(\(frequencies(in:"batch",positions:positions))))
          FROM \(positions) WHERE pos<json_array_length(batch))
         """
     }
@@ -56,10 +69,12 @@ public enum SpatialBlocks {
                  json_array(min(point->>3),max(point->>3),min(point->>4),max(point->>4),
                             max(point->>5),min(point->>6),max(point->>7),count(*)) AS summary
           FROM ranked GROUP BY 1
+        ), covered AS (
+          SELECT bucket,batch,json_insert(summary,'$[#]',json(\(frequencies(in:"batch",positions:positions)))) AS summary FROM batches
         )
         SELECT \(band("batch->>'$[#-1][3]'")),batch->>'$[#-1][4]',batch->>'$[#-1][0]',batch,summary
-        FROM batches WHERE bucket<(SELECT max(bucket) FROM batches)
-        UNION ALL SELECT 91,181,'',coalesce((SELECT batch FROM batches ORDER BY bucket DESC LIMIT 1),'[]'),(SELECT summary FROM batches ORDER BY bucket DESC LIMIT 1)
+        FROM covered WHERE bucket<(SELECT max(bucket) FROM batches)
+        UNION ALL SELECT 91,181,'',coalesce((SELECT batch FROM covered ORDER BY bucket DESC LIMIT 1),'[]'),(SELECT summary FROM covered ORDER BY bucket DESC LIMIT 1)
         """
     }
 
