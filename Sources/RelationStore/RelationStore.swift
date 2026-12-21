@@ -53,6 +53,11 @@ public final class RelationStore {
     }
 
     public func rows(_ sql: String, _ values: [Value] = [], limit: Int) throws -> [[Value]] {
+        try measuredRows(sql,values,limit:limit).rows
+    }
+
+    @_spi(Verification)
+    public func measuredRows(_ sql: String, _ values: [Value] = [], limit: Int) throws -> (rows:[[Value]],steps:Int) {
         guard (0...100_000).contains(limit), !sql.utf8.contains(0), sql.utf8.count <= 81920 else { throw Failure.invalid }
         try Task.checkCancellation()
         var prepared: OpaquePointer?
@@ -93,7 +98,7 @@ public final class RelationStore {
         while true {
             try Task.checkCancellation()
             let step = sqlite3_step(prepared)
-            if step == SQLITE_DONE { return rows }
+            if step == SQLITE_DONE { return (rows,Int(sqlite3_stmt_status(prepared, SQLITE_STMTSTATUS_VM_STEP, 0))) }
             guard step == SQLITE_ROW else { throw failure(step) }
             guard rows.count < limit else { throw Failure.excess }
             var row: [Value] = []

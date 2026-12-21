@@ -47,7 +47,7 @@ import Logging
 /// }
 /// await engine.shutdown()
 /// ```
-public final class PostgreSQLStorageEngine: StorageEngine, Sendable {
+public final class PostgreSQLStorageEngine: SQLRowStorageEngine, Sendable {
 
     public typealias Configuration = PostgreSQLConfiguration
     public typealias TransactionType = PostgreSQLStorageTransaction

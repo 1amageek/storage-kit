@@ -9,7 +9,7 @@ import Synchronization
 /// single connection uses `BEGIN IMMEDIATE`; explicit parallel WAL connections
 /// use deferred transactions and report retryable snapshot upgrade conflicts.
 /// Nested transactions use native savepoints and strict LIFO ordering.
-public final class SQLiteStorageEngine: StorageEngine, Sendable {
+public final class SQLiteStorageEngine: SQLRowStorageEngine, Sendable {
     public struct Configuration: Sendable {
         public var path: String
 

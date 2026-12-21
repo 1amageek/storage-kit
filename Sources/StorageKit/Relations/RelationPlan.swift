@@ -62,6 +62,16 @@ public struct RelationPlan: Sendable {
             self.bounds = bounds
         }
     }
+    public struct Sort: Sendable {
+        let field: Int
+        let descending: Bool
+        public init(_ field: Int, descending: Bool) {
+            self.field = field
+            self.descending = descending
+        }
+    }
+    let sorting: [Sort]
+    let after: [Value]?
     let spatial: Spatial?
     let offset: Int
     public let work: RelationWork?
@@ -72,7 +82,9 @@ public struct RelationPlan: Sendable {
     public let matching: [Match]
     public let ownerKeys: [Int64]?
     public init(scope: String, table: Table, action: Action, filters: [Filter] = [], matching: [Match] = [], ownerKeys: [Int64]? = nil,
-                spatial: Spatial? = nil, offset: Int = 0, work: RelationWork? = nil) {
+                spatial: Spatial? = nil, offset: Int = 0, sorting: [Sort] = [], after: [Value]? = nil, work: RelationWork? = nil) {
+        self.sorting = sorting
+        self.after = after
         self.work = work
         self.spatial = spatial
         self.offset = offset

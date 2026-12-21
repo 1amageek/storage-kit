@@ -1243,7 +1243,16 @@ extension SQLiteStorageTransaction {
 extension SQLiteStorageTransaction {
     public func executeRelation(_ plan: RelationPlan) async throws -> [[RelationPlan.Value]] {
         let operation: StorageOperation = plan.isMutation ? .write : .read
-        guard try admittedJournal(operation: operation) == nil else { throw RelationPlan.Failure.unsupported }
+        if let journal = try admittedJournal(operation: operation) {
+            guard !plan.isMutation else { throw RelationPlan.Failure.unsupported }
+            return try await journal.readRelation {
+                try await self.performRelation(plan, operation: operation)
+            }
+        }
+        return try await performRelation(plan, operation: operation)
+    }
+
+    private func performRelation(_ plan: RelationPlan, operation: StorageOperation) async throws -> [[RelationPlan.Value]] {
         do {
             let statements = try plan.compile(postgres: false)
             if plan.isMutation { try mutationByteMeter.admit(statements) }

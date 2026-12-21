@@ -26,6 +26,12 @@ extension RelationPlan {
         guard !scope.isEmpty, !scope.utf8.contains(0), !partition.utf8.contains(0),
               table.columns.first == .integer || table.columns.first == .text, table.columns.count <= 128,
               offset >= 0, !isMutation || (spatial == nil && offset == 0 && filters.isEmpty && matching.isEmpty && ownerKeys == nil) else { throw Failure.invalid }
+        if !sorting.isEmpty || after != nil {
+            guard case .select = action, table.columns.first == .text, !sorting.isEmpty,
+                  sorting.count <= 32, Set(sorting.map(\.field)).count == sorting.count,
+                  sorting.contains(where: { $0.field == 0 }), after == nil || after?.count == sorting.count,
+                  offset == 0 else { throw Failure.invalid }
+        }
         let namespace = String(partition.utf8.count) + ":" + partition + scope
         let name: String
         if table.columns.first == .text {
@@ -239,6 +245,25 @@ extension RelationPlan {
                     }
                 } else if spatial.radius != nil { throw Failure.invalid }
             }
+            if !sorting.isEmpty {
+                var order = [String]()
+                var equal = [String]()
+                var alternatives = [String]()
+                for (i,key) in sorting.enumerated() {
+                    let column = try scalar(key.field)
+                    let type = table.columns[key.field]
+                    guard type == .text || type == .integer else { throw Failure.unsupported }
+                    order.append(column + (key.descending ? " DESC" : " ASC"))
+                    if let after {
+                        let parameter = try bind(after[i],type)
+                        let comparison = column + (key.descending ? "<" : ">") + parameter
+                        alternatives.append("(" + (equal + [comparison]).joined(separator:" AND ") + ")")
+                        equal.append(column + "=" + parameter)
+                    }
+                }
+                ordering = order.joined(separator:",")
+                if after != nil { clauses.append("(" + alternatives.joined(separator:" OR ") + ")") }
+            }
             let from = " FROM \(source) WHERE " + clauses.joined(separator: " AND ")
             if case .select(let fields, let limit) = action {
                 guard !fields.isEmpty, limit > 0, limit <= 4096 else { throw Failure.invalid }
@@ -249,7 +274,8 @@ extension RelationPlan {
                 }
                 // The primary key already orders an exact range in this scope.
                 // A residual predicate may reject rows before LIMIT is filled.
-                let bounded = spatial == nil && matching.isEmpty && ownerKeys == nil &&
+                let primaryOrder = sorting.isEmpty || (sorting.count == 1 && sorting[0].field == 0)
+                let bounded = primaryOrder && spatial == nil && matching.isEmpty && ownerKeys == nil &&
                     filters.allSatisfy { $0.field == 0 }
                 let bound = bounded ? UInt64(offset) + UInt64(limit) : nil
                 let order = ordering

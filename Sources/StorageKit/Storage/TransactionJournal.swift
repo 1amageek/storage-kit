@@ -73,6 +73,16 @@ public final class TransactionJournal: TransactionCheckpointAccess, Sendable {
         return try TransactionJournalContext.$operation.withValue(lease, operation: operation)
     }
 
+    /// Relation mutations cannot enter the key journal. Reads use the
+    /// transaction snapshot and participate in its checkpoint barriers.
+    package func readRelation<Result: Sendable>(
+        _ read: @Sendable () async throws -> Result
+    ) async throws -> Result {
+        try beginOperation()
+        defer { activity.endOperation() }
+        return try await read()
+    }
+
     public func performOperation(
         _ operation: @escaping @Sendable () async throws -> Void
     ) async throws {
