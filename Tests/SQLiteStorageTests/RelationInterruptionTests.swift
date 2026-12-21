@@ -122,3 +122,24 @@ extension RelationInterruptionTests {
         }
     }
 }
+
+extension RelationInterruptionTests {
+    @Test func populatedSelectionNeedsPlannerStatistics() throws {
+        let db = try SQLiteConnection(path:":memory:")
+        defer { db.close() }
+        let table = RelationPlan.Table(79,columns:[.text,.text,.text,.text])
+        let setup = RelationPlan(scope:"proofs",table:table,action:.create(unique:[],indexes:[[1],[1,2]]))
+        for statement in try setup.compile(postgres:false) { _ = try db.executeRelation(statement) }
+        try db.execute("""
+            WITH RECURSIVE r(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM r WHERE n<10000)
+            INSERT INTO storagekit_rows_79_tttt SELECT 1,printf('%05d',n),printf('%05d',n),'claim','evidence' FROM r
+            """)
+        let migration = RelationPlan(scope:"proofs",table:table,action:setup.action,refreshStatistics:true)
+        for statement in try migration.compile(postgres:false) { _ = try db.executeRelation(statement) }
+        let meter = RelationWork(clock:SystemStorageClock(),maximumUnits:200,timeoutMilliseconds:5000)
+        let query = RelationPlan(scope:"proofs",table:table,action:.select(fields:[0,1,2,3],limit:129),
+            filters:[.init(1,.equal,.text("09999"))],work:meter)
+        let statement = try #require(query.compile(postgres:false).first)
+        #expect(try db.executeRelation(statement).count == 1)
+    }
+}

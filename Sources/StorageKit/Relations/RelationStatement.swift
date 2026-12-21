@@ -26,6 +26,9 @@ extension RelationPlan {
         guard !scope.isEmpty, !scope.utf8.contains(0), !partition.utf8.contains(0),
               table.columns.first == .integer || table.columns.first == .text, table.columns.count <= 128,
               offset >= 0, !isMutation || (spatial == nil && offset == 0 && filters.isEmpty && matching.isEmpty && ownerKeys == nil) else { throw Failure.invalid }
+        if refreshStatistics {
+            guard case .create = action, !postgres, !covered else { throw Failure.unsupported }
+        }
         if !sorting.isEmpty || after != nil {
             guard case .select = action, table.columns.first == .text, !sorting.isEmpty,
                   sorting.count <= 32, Set(sorting.map(\.field)).count == sorting.count,
@@ -118,6 +121,7 @@ extension RelationPlan {
                     : "i" + String(number)
                 statements.append("CREATE INDEX IF NOT EXISTS \(name)_\(key) ON \(name)(scope,\(list))")
             }
+            if refreshStatistics { statements.append("ANALYZE \(name)") }
             let setup = [
                 Statement(text: register, arguments: [], columns: [], maximum: 0),
                 Statement(text: admit, arguments: arguments, columns: [], maximum: 0)

@@ -75,6 +75,7 @@ public struct RelationPlan: Sendable {
     let spatial: Spatial?
     let offset: Int
     public let work: RelationWork?
+    let refreshStatistics: Bool
     package let isDerivedIndex: Bool
     public let scope: String
     public let table: Table
@@ -83,7 +84,9 @@ public struct RelationPlan: Sendable {
     public let matching: [Match]
     public let ownerKeys: [Int64]?
     public init(scope: String, table: Table, action: Action, filters: [Filter] = [], matching: [Match] = [], ownerKeys: [Int64]? = nil,
-                spatial: Spatial? = nil, offset: Int = 0, sorting: [Sort] = [], after: [Value]? = nil, work: RelationWork? = nil, isDerivedIndex: Bool = false) {
+                spatial: Spatial? = nil, offset: Int = 0, sorting: [Sort] = [], after: [Value]? = nil, work: RelationWork? = nil, isDerivedIndex: Bool = false,
+                refreshStatistics: Bool = false) {
+        self.refreshStatistics = refreshStatistics
         self.isDerivedIndex = isDerivedIndex
         self.sorting = sorting
         self.after = after

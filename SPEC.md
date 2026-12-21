@@ -20,3 +20,7 @@ retain their separate input restrictions. Scope identifiers remain NUL-free.
 SQLite scalar access paths are identified by physical table and ordered
 column positions. Distinct declarations sharing a row shape cannot suppress
 one another. Reinstalling a path is idempotent.
+
+The trusted SQLite migration may explicitly request planner statistics
+for a populated layout. Only that schema operation can issue ANALYZE.
+A normal insert, new partition or public read never refreshes statistics.
