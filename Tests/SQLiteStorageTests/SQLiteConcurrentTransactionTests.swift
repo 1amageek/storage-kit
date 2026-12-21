@@ -8,6 +8,16 @@ import Testing
 struct SQLiteConcurrentTransactionTests: Sendable {
     private enum Failure: Error { case childRollback, queueDeadline }
 
+    @Test func erasedEnginesReportTheirRowCapability() async throws {
+        let memory: any StorageEngine = InMemoryEngine()
+        #expect(!memory.admitsSQLRows)
+        await memory.shutdown()
+        try await withEngine(connectionCount: 2) { engine, _ in
+            let storage: any StorageEngine = engine
+            #expect(storage.admitsSQLRows)
+        }
+    }
+
     @Test func snapshotsRemainStableAndStaleUpgradesFail() async throws {
         try await withEngine(connectionCount: 3) { engine, _ in
             let seed = try engine.createTransaction()

@@ -13,6 +13,9 @@
 /// Non-async backends satisfy the `async throws` requirement
 /// without actually suspending or throwing.
 public protocol StorageEngine: AnyObject, Sendable {
+    /// Whether transactions support mutable typed row relations.
+    var admitsSQLRows: Bool { get }
+
     /// Backend-specific configuration type.
     associatedtype Configuration: Sendable
 
@@ -93,6 +96,10 @@ public protocol StorageEngine: AnyObject, Sendable {
 }
 
 extension StorageEngine {
+    /// The default capability for engines without mutable row relations.
+    public var admitsSQLRows: Bool { false }
+
+
     /// Requests shutdown and awaits authoritative backend cleanup.
     public func shutdown() async {
         requestShutdown()

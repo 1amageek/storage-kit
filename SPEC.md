@@ -1,3 +1,11 @@
+### Row capability at the storage boundary
+An erased storage engine reports whether its transactions support mutable
+typed rows through a protocol requirement. SQL row engines opt in by
+conformance. Other engines default to false. Lifecycle wrappers forward
+the selected capability without reflection or transaction creation.
+Verify native SQLite and memory engines through existential dispatch and
+link and run the embedded consumer with the same contract.
+
 ### Versioned graph neighborhoods and covered selection
 StorageKit owns transactionally maintained spatial blocks and conservative
 containment tests. Unknown summaries require exact filtering. Rebuild spatial
