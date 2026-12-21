@@ -14,9 +14,9 @@ public final class RelationStore {
 
     private let handle: OpaquePointer
 
-    public init(path: String, readOnly: Bool = false) throws {
+    public init(path: String, readOnly: Bool = false, create: Bool = true) throws {
         var pointer: OpaquePointer?
-        let mode = readOnly ? SQLITE_OPEN_READONLY : SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE
+        let mode = readOnly ? SQLITE_OPEN_READONLY : SQLITE_OPEN_READWRITE | (create ? SQLITE_OPEN_CREATE : 0)
         let result = sqlite3_open_v2(path, &pointer, mode, nil)
         guard result == SQLITE_OK, let pointer else {
             sqlite3_close_v2(pointer)

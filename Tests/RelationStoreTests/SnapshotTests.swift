@@ -30,3 +30,9 @@ import Testing
         try ReadRequest("SELECT ?", arguments: [String(repeating: "a", count: 2097152)])
     }
 }
+
+@Test func existingOwnerNeverCreatesAMissingStore() throws {
+    let path = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString).path
+    #expect(throws: RelationStore.Failure.self) { try RelationStore(path: path, create: false) }
+    #expect(!FileManager.default.fileExists(atPath: path))
+}
