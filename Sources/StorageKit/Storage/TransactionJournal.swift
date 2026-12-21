@@ -10,6 +10,7 @@ public final class TransactionJournal: TransactionCheckpointAccess, Sendable {
     private struct Marker: Sendable {
         let identifier: UInt64
         let entries: Int
+        let relations: Int
         let provenance: Int
         let suppressNext: Bool
     }
@@ -24,6 +25,7 @@ public final class TransactionJournal: TransactionCheckpointAccess, Sendable {
     }
     private struct State: Sendable {
         var entries: [Entry] = []
+        var relations: [(statement: RelationPlan.Statement, bytes: Int)] = []
         var pendingEntries = 0
         var markers: [Marker] = []
         var nextMarker: UInt64 = 0
@@ -73,14 +75,49 @@ public final class TransactionJournal: TransactionCheckpointAccess, Sendable {
         return try TransactionJournalContext.$operation.withValue(lease, operation: operation)
     }
 
-    /// Relation mutations cannot enter the key journal. Reads use the
+    /// Reads require an empty pending index overlay. They use the
     /// transaction snapshot and participate in its checkpoint barriers.
     package func readRelation<Result: Sendable>(
         _ read: @Sendable () async throws -> Result
     ) async throws -> Result {
         try beginOperation()
         defer { activity.endOperation() }
+        guard state.withLock({ $0.relations.isEmpty }) else { throw RelationPlan.Failure.unsupported }
         return try await read()
+    }
+
+    /// Retain only database mutations whose results are not read before commit.
+    /// Checkpoints and item mutations share the same barrier and retention budget.
+    package func stageIndex(_ plan: RelationPlan, postgres: Bool, partition: String = "") throws {
+        try beginOperation()
+        defer { activity.endOperation() }
+        switch plan.action {
+        case .create, .replace, .remove: break
+        default: throw RelationPlan.Failure.unsupported
+        }
+        guard plan.table.columns.first == .text, plan.isDerivedIndex else { throw RelationPlan.Failure.unsupported }
+        let statements = try plan.compile(postgres: postgres, partition: partition)
+        try mutationByteMeter.admit(statements)
+        let entries = statements.map { statement in
+            var bytes = statement.text.utf8.count + MemoryLayout<RelationPlan.Statement>.stride
+            bytes += statement.arguments.count * MemoryLayout<RelationPlan.Value>.stride
+            for value in statement.arguments {
+                if case .text(let text) = value { bytes += text.utf8.count }
+            }
+            return (statement: statement, bytes: bytes)
+        }
+        try activity.consumeWork(entries.count)
+        try state.withLock { state in
+            let used = state.entries.count + state.relations.count + state.provenance.count + state.pendingEntries
+            try requireEntryCapacity(used + entries.count)
+            try activity.reserve(entries.reduce(0) { $0 + $1.bytes })
+            state.relations.append(contentsOf: entries)
+        }
+    }
+
+    /// The committing adapter reads this only after sealForCommit has drained operations.
+    package var pendingIndexWrites: [RelationPlan.Statement] {
+        state.withLock { $0.relations.map { $0.statement } }
     }
 
     public func performOperation(
@@ -117,7 +154,7 @@ public final class TransactionJournal: TransactionCheckpointAccess, Sendable {
         try beginOperation()
         defer { activity.endOperation() }
         try state.withLock { state in
-            try requireEntryCapacity(state.entries.count + state.provenance.count + state.pendingEntries + 1)
+            try requireEntryCapacity(state.entries.count + state.relations.count + state.provenance.count + state.pendingEntries + 1)
             state.pendingEntries += 1
         }
         var charge = 0
@@ -206,7 +243,7 @@ public final class TransactionJournal: TransactionCheckpointAccess, Sendable {
                 let identifier = state.nextMarker
                 state.nextMarker += 1
                 state.markers.append(Marker(
-                    identifier: identifier, entries: state.entries.count,
+                    identifier: identifier, entries: state.entries.count, relations: state.relations.count,
                     provenance: state.provenance.count, suppressNext: state.suppressNext
                 ))
                 return TransactionCheckpoint(attempt: identity, identifier: identifier)
@@ -222,6 +259,8 @@ public final class TransactionJournal: TransactionCheckpointAccess, Sendable {
                 let marker = state.markers[index]
                 for entry in state.entries.dropFirst(marker.entries) { activity.release(entry.bytes) }
                 state.entries.removeSubrange(marker.entries...)
+                for entry in state.relations.dropFirst(marker.relations) { activity.release(entry.bytes) }
+                state.relations.removeSubrange(marker.relations...)
                 for entry in state.provenance.dropFirst(marker.provenance) { entry.witness.invalidate() }
                 state.provenance.removeSubrange(marker.provenance...)
                 state.markers.removeSubrange((index + 1)...)
@@ -325,6 +364,8 @@ public final class TransactionJournal: TransactionCheckpointAccess, Sendable {
                 if publish { entry.witness.publish() } else { entry.witness.invalidate() }
             }
             state.entries.removeAll(keepingCapacity: false)
+            for entry in state.relations { activity.release(entry.bytes) }
+            state.relations.removeAll(keepingCapacity: false)
             state.markers.removeAll(keepingCapacity: false)
             state.provenance.removeAll(keepingCapacity: false)
             state.suppressNext = false
@@ -333,7 +374,7 @@ public final class TransactionJournal: TransactionCheckpointAccess, Sendable {
 
     package func recordDirectoryProvenance(address: StorageAddress, prefix: ByteString) throws -> DirectoryProvenance {
         try state.withLock { state in
-            try requireEntryCapacity(state.entries.count + state.provenance.count + state.pendingEntries + 1)
+            try requireEntryCapacity(state.entries.count + state.relations.count + state.provenance.count + state.pendingEntries + 1)
             try activity.consumeWork(1)
             let witness = DirectoryProvenance()
             state.provenance.append(ProvenanceEntry(address: address, prefix: prefix, witness: witness))

@@ -1609,6 +1609,13 @@ public final class PostgreSQLStorageTransaction: Transaction, Sendable {
         do {
             _ = try await transactionVersion(connection: connection)
             try await flushWriteBuffer(connection: connection)
+            if let journal = checkpointState.withLock({ $0.journal }) {
+                for statement in journal.pendingIndexWrites {
+                    let query = Self.relationQuery(statement)
+                    let rows = try await connection.query(query, logger: logger)
+                    for try await _ in rows { throw RelationPlan.Failure.corrupt }
+                }
+            }
         } catch {
             let originalError = storageError(from: error, operation: .write)
             let result = await rollbackAfterKnownFailure(
@@ -2133,7 +2140,11 @@ extension PostgreSQLStorageTransaction {
     public func executeRelation(_ plan: RelationPlan) async throws -> [[RelationPlan.Value]] {
         let operation: StorageOperation = plan.isMutation ? .write : .read
         try state.withLock { try Self.validateOpen($0.lifecycle, operation: operation) }
-        guard !isNested, try admittedJournal() == nil else { throw RelationPlan.Failure.unsupported }
+        guard !isNested else { throw RelationPlan.Failure.unsupported }
+        if let journal = try admittedJournal() {
+            try journal.stageIndex(plan, postgres: true, partition: tableName)
+            return []
+        }
         do {
             let statements = try plan.compile(postgres: true, partition: tableName)
             if plan.isMutation { try mutationByteMeter.admit(statements) }
@@ -2144,16 +2155,7 @@ extension PostgreSQLStorageTransaction {
                 try Task.checkCancellation()
                 let allowance = statement.work.map { RelationAdmission(connection: connection, logger: logger, work: $0) }
                 let previous = try await allowance?.admit(statement)
-                var bindings = PostgresBindings()
-                for argument in statement.arguments {
-                    switch argument {
-                    case .null: bindings.appendNull()
-                    case .real(let value): bindings.append(value)
-                    case .integer(let value): bindings.append(value)
-                    case .text(let value): bindings.append(value)
-                    }
-                }
-                let query = PostgresQuery(unsafeSQL: statement.text, binds: bindings)
+                let query = Self.relationQuery(statement)
                 let rows = try await connection.query(query, logger: logger)
                 for try await row in rows {
                     try Task.checkCancellation()
@@ -2163,7 +2165,7 @@ extension PostgreSQLStorageTransaction {
                         switch column {
                         case .text: values.append(.text(try cell.decode(String.self)))
                         case .optionalInteger where cell.bytes == nil, .optionalReal where cell.bytes == nil: values.append(.null)
-                        case .optionalReal:
+                        case .real, .optionalReal:
                             let value = try cell.decode(Double.self)
                             guard value.isFinite else { throw RelationPlan.Failure.corrupt }
                             values.append(.real(value))
@@ -2185,5 +2187,18 @@ extension PostgreSQLStorageTransaction {
             }
             throw failure
         }
+    }
+
+    private static func relationQuery(_ statement: RelationPlan.Statement) -> PostgresQuery {
+        var bindings = PostgresBindings()
+        for argument in statement.arguments {
+            switch argument {
+            case .null: bindings.appendNull()
+            case .real(let value): bindings.append(value)
+            case .integer(let value): bindings.append(value)
+            case .text(let value): bindings.append(value)
+            }
+        }
+        return PostgresQuery(unsafeSQL: statement.text, binds: bindings)
     }
 }

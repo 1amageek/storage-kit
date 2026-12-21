@@ -6,7 +6,7 @@ public struct RelationPlan: Sendable {
         case integer(Int64), real(Double), text(String), null
     }
     public enum Column: Sendable {
-        case integer, text, optionalInteger, optionalReal
+        case integer, text, real, optionalInteger, optionalReal
     }
     public struct Table: Sendable {
         public let number: UInt16
@@ -75,6 +75,7 @@ public struct RelationPlan: Sendable {
     let spatial: Spatial?
     let offset: Int
     public let work: RelationWork?
+    package let isDerivedIndex: Bool
     public let scope: String
     public let table: Table
     public let action: Action
@@ -82,7 +83,8 @@ public struct RelationPlan: Sendable {
     public let matching: [Match]
     public let ownerKeys: [Int64]?
     public init(scope: String, table: Table, action: Action, filters: [Filter] = [], matching: [Match] = [], ownerKeys: [Int64]? = nil,
-                spatial: Spatial? = nil, offset: Int = 0, sorting: [Sort] = [], after: [Value]? = nil, work: RelationWork? = nil) {
+                spatial: Spatial? = nil, offset: Int = 0, sorting: [Sort] = [], after: [Value]? = nil, work: RelationWork? = nil, isDerivedIndex: Bool = false) {
+        self.isDerivedIndex = isDerivedIndex
         self.sorting = sorting
         self.after = after
         self.work = work

@@ -161,3 +161,31 @@ private final class ReentrantSQLiteBytes: ByteStringOwner, Sendable {
         try [UInt8(7)].withUnsafeBytes(body)
     }
 }
+
+extension SQLiteTransactionCheckpointTests {
+    @Test func selectionWritesSurviveOnlyTheirCheckpoint() async throws {
+        let engine = try SQLiteStorageEngine(configuration: .inMemory)
+        defer { await engine.shutdown() }
+        let table = RelationPlan.Table(1, columns: [.text, .integer])
+        let tx = try engine.createTransaction()
+        try tx.configureCheckpoints(limits: limits())
+        let owner = try #require(tx.checkpoints)
+        let query = RelationPlan(scope: "scope", table: table, action: .select(fields: [0], limit: 2))
+        do {
+            _ = try await tx.executeRelation(.init(scope: "scope", table: table, action: .create(unique: [], indexes: []), isDerivedIndex: true))
+            _ = try await tx.executeRelation(.init(scope: "scope", table: table, action: .replace([.text("keep"), .integer(1)]), isDerivedIndex: true))
+            let marker = try await owner.createCheckpoint()
+            _ = try await tx.executeRelation(.init(scope: "scope", table: table, action: .replace([.text("drop"), .integer(2)]), isDerivedIndex: true))
+            try await owner.rollback(to: marker)
+            await #expect(throws: RelationPlan.Failure.self) { try await tx.executeRelation(query) }
+            try await tx.commit()
+        } catch {
+            try await tx.cancel()
+            throw error
+        }
+        try await engine.withTransaction { read in
+            let values = try await read.executeRelation(query)
+            #expect(values == [[.text("keep")]])
+        }
+    }
+}

@@ -12,3 +12,17 @@ import Testing
         }
     }
 }
+
+@Test func orderedWindowAdmitsAnInitialOffsetOnly() throws {
+    let table = RelationPlan.Table(1, columns: [.text, .integer])
+    let order = [RelationPlan.Sort(1, descending: true), RelationPlan.Sort(0, descending: false)]
+    for postgres in [false, true] {
+        let initial = RelationPlan(scope: "tenant", table: table, action: .select(fields: [0], limit: 1),
+                                   offset: 2, sorting: order)
+        let statement = try #require(initial.compile(postgres: postgres).first)
+        #expect(statement.keyWindow == nil)
+        let invalid = RelationPlan(scope: "tenant", table: table, action: .select(fields: [0], limit: 1),
+                                   offset: 2, sorting: order, after: [.integer(1), .text("item")])
+        #expect(throws: RelationPlan.Failure.self) { try invalid.compile(postgres: postgres) }
+    }
+}

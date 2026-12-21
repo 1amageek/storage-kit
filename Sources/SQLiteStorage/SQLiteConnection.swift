@@ -927,7 +927,8 @@ extension SQLiteConnection {
                 switch (column, sqlite3_column_type(statement, index)) {
                 case (.integer, SQLITE_INTEGER), (.optionalInteger, SQLITE_INTEGER):
                     row.append(.integer(sqlite3_column_int64(statement, index)))
-                case (.optionalReal, SQLITE_FLOAT), (.optionalReal, SQLITE_INTEGER):
+                case (.real, SQLITE_FLOAT), (.real, SQLITE_INTEGER),
+                     (.optionalReal, SQLITE_FLOAT), (.optionalReal, SQLITE_INTEGER):
                     let value = sqlite3_column_double(statement, index)
                     guard value.isFinite else { throw RelationPlan.Failure.corrupt }
                     row.append(.real(value))

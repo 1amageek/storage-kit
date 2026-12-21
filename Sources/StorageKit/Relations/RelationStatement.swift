@@ -30,7 +30,7 @@ extension RelationPlan {
             guard case .select = action, table.columns.first == .text, !sorting.isEmpty,
                   sorting.count <= 32, Set(sorting.map(\.field)).count == sorting.count,
                   sorting.contains(where: { $0.field == 0 }), after == nil || after?.count == sorting.count,
-                  offset == 0 else { throw Failure.invalid }
+                  after == nil || offset == 0 else { throw Failure.invalid }
         }
         let namespace = String(partition.utf8.count) + ":" + partition + scope
         let name: String
@@ -43,6 +43,7 @@ extension RelationPlan {
                 case .integer: "i"
                 case .optionalInteger: "n"
                 case .optionalReal: "r"
+                case .real: "d"
                 }
             }.joined()
             name = "storagekit_rows_\(table.number)_" + signature
@@ -61,7 +62,8 @@ extension RelationPlan {
             switch (value, column) {
             case (.text(let value), .text):
                 guard !value.utf8.contains(0) else { throw Failure.invalid }
-            case (.real(let number), .optionalReal) where number.isFinite: break
+            case (.real(let number), .optionalReal) where number.isFinite,
+                 (.real(let number), .real) where number.isFinite: break
             case (.null, .optionalReal): break
             case (.integer, .integer), (.integer, .optionalInteger), (.null, .optionalInteger): break
             default: throw Failure.invalid
@@ -95,7 +97,7 @@ extension RelationPlan {
             let admit = "INSERT INTO storagekit_scopes(name) VALUES(\(value)) ON CONFLICT(name) DO NOTHING"
             var parts = ["scope \(integer) NOT NULL REFERENCES storagekit_scopes(id)"]
             for (index, type) in table.columns.enumerated() {
-                let kind = type == .text ? text : type == .optionalReal ? (postgres ? "DOUBLE PRECISION" : "REAL") : integer
+                let kind = type == .text ? text : (type == .optionalReal || type == .real) ? (postgres ? "DOUBLE PRECISION" : "REAL") : integer
                 parts.append("c\(index) " + kind + (type == .optionalInteger || type == .optionalReal ? "" : " NOT NULL"))
             }
             parts.append("PRIMARY KEY(\(keys))")
@@ -128,9 +130,10 @@ extension RelationPlan {
             for (value, type) in zip(values, table.columns) { slots.append(try bind(value, type)) }
             var text = "INSERT INTO \(name) VALUES(\(slots.joined(separator: ",")))"
             if case .replace = action {
-                guard table.columns.first == .text, values.count > 1 else { throw Failure.invalid }
+                guard table.columns.first == .text else { throw Failure.invalid }
                 let assignments = values.indices.dropFirst().map { "c\($0)=excluded.c\($0)" }
-                text += " ON CONFLICT(scope,c0) DO UPDATE SET " + assignments.joined(separator: ",")
+                text += assignments.isEmpty ? " ON CONFLICT(scope,c0) DO NOTHING"
+                    : " ON CONFLICT(scope,c0) DO UPDATE SET " + assignments.joined(separator: ",")
             }
             return [Statement(text: text,
                               arguments: arguments, columns: [], maximum: 0)]
@@ -252,7 +255,7 @@ extension RelationPlan {
                 for (i,key) in sorting.enumerated() {
                     let column = try scalar(key.field)
                     let type = table.columns[key.field]
-                    guard type == .text || type == .integer else { throw Failure.unsupported }
+                    guard type == .text || type == .integer || type == .real else { throw Failure.unsupported }
                     order.append(column + (key.descending ? " DESC" : " ASC"))
                     if let after {
                         let parameter = try bind(after[i],type)

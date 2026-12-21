@@ -312,7 +312,7 @@ extension CloudflareDurableObjectStorageWireClient {
                 switch (column, tag) {
                 case (.integer, 1), (.optionalInteger, 1): row.append(.integer(try reader.readInt64()))
                 case (.text, 2): row.append(.text(try reader.readString()))
-                case (.optionalReal, 3):
+                case (.real, 3), (.optionalReal, 3):
                     let number = Double(bitPattern: try reader.readUInt64())
                     guard number.isFinite else { throw RelationPlan.Failure.corrupt }
                     row.append(.real(number))

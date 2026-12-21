@@ -709,6 +709,12 @@ public final class SQLiteStorageTransaction:
         do {
             let writes = try await journal.sealForCommit().map(Self.nativeMutation)
             if let error = journalFailure.error { throw error }
+            let statements = journal.pendingIndexWrites
+            if !statements.isEmpty {
+                try await ensureBackendStarted()
+                _ = try await coordinator.executeRelation(rootIdentifier: rootIdentifier,
+                    transactionIdentifier: identifier, writes: [], statements: statements)
+            }
             let result = await performNativeCommit(additionalWrites: writes)
             do {
                 switch result {
@@ -1244,7 +1250,10 @@ extension SQLiteStorageTransaction {
     public func executeRelation(_ plan: RelationPlan) async throws -> [[RelationPlan.Value]] {
         let operation: StorageOperation = plan.isMutation ? .write : .read
         if let journal = try admittedJournal(operation: operation) {
-            guard !plan.isMutation else { throw RelationPlan.Failure.unsupported }
+            if plan.isMutation {
+                try journal.stageIndex(plan, postgres: false)
+                return []
+            }
             return try await journal.readRelation {
                 try await self.performRelation(plan, operation: operation)
             }
