@@ -61,7 +61,7 @@ extension RelationPlan {
         func bind(_ value: Value, _ column: Column) throws -> String {
             switch (value, column) {
             case (.text(let value), .text):
-                guard !value.utf8.contains(0) else { throw Failure.invalid }
+                guard (!postgres && !covered) || !value.utf8.contains(0) else { throw Failure.invalid }
             case (.real(let number), .optionalReal) where number.isFinite,
                  (.real(let number), .real) where number.isFinite: break
             case (.null, .optionalReal): break
@@ -111,7 +111,12 @@ extension RelationPlan {
             for (number, fields) in indexes.enumerated() {
                 let list = try fields.map { try field($0, in: table) }.joined(separator: ",")
                 guard !list.isEmpty else { throw Failure.invalid }
-                statements.append("CREATE INDEX IF NOT EXISTS \(name)_i\(number) ON \(name)(scope,\(list))")
+                // Tables with the same scalar signature may serve multiple
+                // models. A declaration ordinal is local to a single model.
+                let key = !postgres && table.columns.first == .text
+                    ? "keys_" + fields.map(String.init).joined(separator: "_")
+                    : "i" + String(number)
+                statements.append("CREATE INDEX IF NOT EXISTS \(name)_\(key) ON \(name)(scope,\(list))")
             }
             let setup = [
                 Statement(text: register, arguments: [], columns: [], maximum: 0),

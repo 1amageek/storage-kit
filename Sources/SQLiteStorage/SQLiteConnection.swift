@@ -904,7 +904,9 @@ extension SQLiteConnection {
             case .real(let value): status = sqlite3_bind_double(statement, position, value)
             case .integer(let value): status = sqlite3_bind_int64(statement, position, value)
             case .text(let value):
-                status = value.withCString { sqlite3_bind_text(statement, position, $0, -1, sqliteTransientDestructor) }
+                // SQLITE_TRANSIENT copies the full UTF-8 buffer before this borrow ends.
+                guard let length = Int32(exactly: value.utf8.count) else { throw RelationPlan.Failure.invalid }
+                status = value.withCString { sqlite3_bind_text(statement, position, $0, length, sqliteTransientDestructor) }
             }
             guard status == SQLITE_OK else {
                 throw SQLiteErrorMapper.map(rc: status, operation: .execute, message: currentErrorMessage)
@@ -937,7 +939,7 @@ extension SQLiteConnection {
                     guard let pointer = sqlite3_column_text(statement, index) else { throw RelationPlan.Failure.corrupt }
                     // SQLite owns these bytes until the next step. Decode into an owned string first.
                     let bytes = UnsafeBufferPointer(start: pointer, count: Int(sqlite3_column_bytes(statement, index)))
-                    guard !bytes.contains(0), let string = String(validating: bytes, as: UTF8.self) else {
+                    guard let string = String(validating: bytes, as: UTF8.self) else {
                         throw RelationPlan.Failure.corrupt
                     }
                     row.append(.text(string))

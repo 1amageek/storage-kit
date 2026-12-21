@@ -11,3 +11,12 @@ multiple disjoint intervals. Never join each spatial hit to its period records
 when spans are covered. Scalar and aggregate results remain in one read snapshot.
 Test rollback, missing metadata, crossing longitude, omitted coordinates,
 revision isolation, cycles and independently computed daily counts.
+
+Native SQLite scalar text round-trips every UTF-8 byte, including embedded
+zero bytes. Bind explicit lengths within the SQLite statement lifetime and
+validate returned UTF-8 before stepping again. PostgreSQL and covered JSON
+retain their separate input restrictions. Scope identifiers remain NUL-free.
+
+SQLite scalar access paths are identified by physical table and ordered
+column positions. Distinct declarations sharing a row shape cannot suppress
+one another. Reinstalling a path is idempotent.

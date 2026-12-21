@@ -113,3 +113,23 @@ extension RelationPlanTests {
         }
     }
 }
+
+extension RelationPlanTests {
+    @Test func textSurvivesEmbeddedZeroAndMultibyteSuffix() async throws {
+        let engine = try SQLiteStorageEngine(configuration: .inMemory)
+        defer { await engine.waitUntilShutdown() }
+        let table = RelationPlan.Table(1, columns: [.text, .text])
+        let body = "abc\u{0}\u{1F310}\u{0}def"
+        try await engine.withTransaction { transaction in
+            _ = try await transaction.executeRelation(.init(scope: "documents", table: table,
+                action: .create(unique: [], indexes: [])))
+            _ = try await transaction.executeRelation(.init(scope: "documents", table: table,
+                action: .insert([.text("one"), .text(body)])))
+        }
+        try await engine.withTransaction { transaction in
+            let rows = try await transaction.executeRelation(.init(scope: "documents", table: table,
+                action: .select(fields: [1], limit: 1), filters: [.init(1, .equal, .text(body))]))
+            #expect(rows == [[.text(body)]])
+        }
+    }
+}

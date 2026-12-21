@@ -99,3 +99,26 @@ extension RelationInterruptionTests {
         #expect(allowance.units >= 48)
     }
 }
+
+extension RelationInterruptionTests {
+    @Test func sharedShapeKeepsBothIndexDefinitions() throws {
+        let db = try SQLiteConnection(path: ":memory:")
+        defer { db.close() }
+        let table = RelationPlan.Table(78,columns:[.text,.integer,.integer])
+        for field in [1,2,1] {
+            let schema = RelationPlan(scope:"items",table:table,action:.create(unique:[],indexes:[[field]]))
+            for statement in try schema.compile(postgres:false) { _ = try db.executeRelation(statement) }
+        }
+        try db.execute("""
+            WITH RECURSIVE r(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM r WHERE n<10000)
+            INSERT INTO storagekit_rows_78_tii SELECT 1,printf('%05d',n),n,n FROM r
+            """)
+        for field in [1,2] {
+            let meter = RelationWork(clock:SystemStorageClock(),maximumUnits:200,timeoutMilliseconds:5000)
+            let selection = RelationPlan(scope:"items",table:table,action:.select(fields:[0],limit:1),
+                filters:[.init(field,.equal,.integer(9999))],work:meter)
+            let query = try #require(selection.compile(postgres:false).first)
+            #expect(try db.executeRelation(query) == [[.text("09999")]])
+        }
+    }
+}
