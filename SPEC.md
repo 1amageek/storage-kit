@@ -81,3 +81,12 @@ ordered text identifiers. A flag contribution derives the difference of two
 predicates over the prior and merged masks in SQLite. The caller holds one
 transaction through the contribution and state update. All identifiers and
 predicates are checked during compilation.
+
+Bounded removal selects ordered complete keys and deletes the page atomically.
+Only a unit marker may cross for each removed row. A standardized rate query
+groups eligible observations by member and cohort before applying shared
+weights, reports invalid observations, and orders by primary rate, secondary
+rate, decayed volume and member identity. The query binds policy parameters;
+it never embeds domain-specific names or accepts caller-provided SQL.
+Session bounds use scalar membership and counts. A dependent removal
+selects the same ordered parent slice in a single scoped transaction.

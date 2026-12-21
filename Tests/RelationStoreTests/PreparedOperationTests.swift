@@ -51,3 +51,37 @@ import Testing
     let small = try db.rows(StoreInspection.smallValues.statement,[.text(#"["03","01","04"]"#)],limit:3)
     #expect(small == [last[0],[.text("01"),.integer(1048576),.null],[.text("04"),.integer(0),.null]])
 }
+
+@Test func cleanupRemovesOnlyTheOrderedSlice() throws {
+    let relation = try RelationDefinition("entries", [.integer("bucket"),.integer("member"),.integer("expiry")], key:["bucket","member"])
+    let database = try RelationStore(path:":memory:")
+    try database.perform(relation.create().statement)
+    try database.perform("INSERT INTO entries VALUES(1,2,2),(1,1,2),(2,1,1),(2,2,3)")
+    let page = try relation.removePage(matching:.through("expiry"), order:["expiry","bucket","member"], limit:2)
+    #expect(try database.rows(page.statement,[.integer(2)],limit:2) == [[.integer(1)],[.integer(1)]])
+    #expect(try database.rows("SELECT member FROM entries ORDER BY bucket",limit:2) == [[.integer(2)],[.integer(2)]])
+    #expect(throws:RelationDefinition.Failure.self) {
+        try relation.removePage(matching:.through("expiry"), order:["expiry"], limit:2)
+    }
+}
+
+@Test func scopedRemovalAndMembershipRespectBoundaries() throws {
+    let members = try RelationDefinition("members",[.text("id")],key:["id"])
+    let parent = try RelationDefinition("visits",[.text("person"),.text("page")],key:["person","page"])
+    let child = try RelationDefinition("actions",[.text("person"),.text("page"),.integer("item")],key:["person","item"])
+    let db = try RelationStore(path:":memory:")
+    for table in [members,parent,child] { try db.perform(table.create().statement) }
+    try db.perform("INSERT INTO members VALUES ('a'),('b')")
+    let membership = try members.containsAll(upTo:2)
+    for (keys, expected) in [(#"["a","a"]"#,1),(#"["a","missing"]"#,0),(#"["a","a","b"]"#,0)] {
+        #expect(try db.rows(membership.statement,[.text(keys)],limit:1) == [[.integer(Int64(expected))]])
+    }
+    try db.perform("INSERT INTO visits VALUES ('x','1'),('x','2'),('y','1')")
+    try db.perform("INSERT INTO actions VALUES ('x','1',1),('x','1',2),('x','2',3),('y','1',1)")
+    let count = try child.count(matching:.equal("person"),upTo:2)
+    #expect(try db.rows(count.statement,[.text("x")],limit:1) == [[.integer(2)]])
+    let remove = try child.removeDependents(of:parent,scope:"person",member:"page",limit:1)
+    try db.perform(remove.statement,[.text("x")])
+    #expect(try db.rows("SELECT person,item FROM actions ORDER BY person",limit:2) == [
+        [.text("x"),.integer(3)],[.text("y"),.integer(1)]])
+}
