@@ -19,7 +19,8 @@ extension RelationDefinition {
         // Pivot a small declared cohort domain while streaming one member at
         // a time. Grouping the whole observation window would sort every row.
         let values = try allowed.map(Self.literal)
-        let permitted = values.joined(separator:",")
+        // SQLite can materialize a list for IN and probe it for every cell.
+        let permitted = values.map { "WHEN \($0) THEN 1" }.joined(separator: " ")
         let weight = "pow(2.0,(julianday(b.\(day))-julianday(s.last))/s.half)"
         let measuresByName = [("n",trials),("p",primary),("r",secondary)]
         let sums = values.enumerated().flatMap { index, value in
@@ -50,7 +51,7 @@ extension RelationDefinition {
               (VALUES(?,?,?,?,?,?,?,?,?)),
             cells AS MATERIALIZED (
               SELECT a.\(key[0]) AS subject,\(sums.joined(separator:",")),
-                min(b.\(cohort) IN (\(permitted)) AND date(b.\(day)) IS b.\(day)
+                min(CASE b.\(cohort) \(permitted) ELSE 0 END AND date(b.\(day)) IS b.\(day)
                     AND typeof(b.\(trials))='integer' AND typeof(b.\(primary))='integer'
                     AND typeof(b.\(secondary))='integer' AND b.\(trials)<=9007199254740991
                     AND b.\(primary) BETWEEN 0 AND b.\(trials)

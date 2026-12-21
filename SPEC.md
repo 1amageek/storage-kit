@@ -90,3 +90,7 @@ rate, decayed volume and member identity. The query binds policy parameters;
 it never embeds domain-specific names or accepts caller-provided SQL.
 Session bounds use scalar membership and counts. A dependent removal
 selects the same ordered parent slice in a single scoped transaction.
+
+A finite cohort check must not probe an auxiliary membership index for each
+observation. Keep the member and policy range seek, validate every cohort,
+preserve sparse cohorts, invalid evidence rejection and deterministic ranking.
