@@ -127,7 +127,7 @@ import Testing
     let insert = SpatialBlocks.insert(latitude:"60",longitude:"100",id:"NEW.id",point:"json_array(NEW.id,'g',1,60,100,1,2,1,'y')")
     try db.perform("CREATE TRIGGER add_point AFTER INSERT ON additions BEGIN "+insert+" END")
     try db.perform("INSERT INTO additions VALUES('q')")
-    #expect(try db.rows("SELECT summary,json_array_length(points) FROM spatial_blocks",limit:1) == [[.null,.integer(2)]])
+    #expect(try db.rows("SELECT summary,json_array_length(points) FROM spatial_blocks",limit:1) == [[.text("[40,60,100,120,1,2,1,2]"),.integer(2)]])
 }
 
 @Test func spatialBlocksClusterLongitudeWithinLatitudeBands() throws {

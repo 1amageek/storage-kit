@@ -9,6 +9,17 @@ public enum SpatialBlocks {
         "(CAST(("+latitude+")+90 AS INTEGER)-90)"
     }
 
+    // Keep summary and points in the same write. No additional table reads
+    // or trigger recursion are needed to repair either side of a split.
+    private static var bounds: String {
+        func value(_ i:Int) -> String { "json_extract(batch,'$['||pos||'][\(i)]')" }
+        return """
+        (SELECT json_array(min(\(value(3))),max(\(value(3))),min(\(value(4))),max(\(value(4))),
+                           max(\(value(5))),min(\(value(6))),max(\(value(7))),count(*))
+         FROM \(positions) WHERE pos<json_array_length(batch))
+        """
+    }
+
     public static var schema: [String] {
         [
             """
@@ -20,12 +31,13 @@ public enum SpatialBlocks {
             WHEN json_array_length(NEW.points)>600 BEGIN
               INSERT INTO spatial_blocks
               SELECT \(band("json_extract(batch,'$[#-1][3]')")),json_extract(batch,'$[#-1][4]'),
-                     json_extract(batch,'$[#-1][0]'),batch,NULL FROM (
+                     json_extract(batch,'$[#-1][0]'),batch,\(bounds) FROM (
                 SELECT (SELECT json_group_array(jsonb_extract(data,'$['||pos||']')) FROM \(positions) WHERE pos<300) AS batch
                 FROM (SELECT jsonb(NEW.points) AS data LIMIT -1 OFFSET 0));
-              UPDATE spatial_blocks SET summary=NULL,points=(
+              UPDATE spatial_blocks SET (points,summary)=(
+                SELECT batch,\(bounds) FROM (SELECT (
                 SELECT (SELECT json_group_array(jsonb_extract(data,'$['||(pos+300)||']')) FROM \(positions) WHERE pos<=300)
-                FROM (SELECT jsonb(NEW.points) AS data LIMIT -1 OFFSET 0))
+                FROM (SELECT jsonb(NEW.points) AS data LIMIT -1 OFFSET 0)) AS batch LIMIT -1 OFFSET 0))
               WHERE (north,east,fence)=(NEW.north,NEW.east,NEW.fence);
             END
             """
@@ -66,7 +78,8 @@ public enum SpatialBlocks {
         }
         let prior = "(\(band("json_extract(data,'$['||pos||'][3]')")),json_extract(data,'$['||pos||'][4]'),json_extract(data,'$['||pos||'][0]'))"
         return """
-        UPDATE spatial_blocks SET summary=NULL,points=(
+        UPDATE spatial_blocks SET (points,summary)=(
+                SELECT batch,\(bounds) FROM (SELECT (
           SELECT CASE
             WHEN n=0 OR \(existing("#-1"))<\(key) THEN json_insert(points,'$[#]',json(item))
             WHEN \(key)<\(existing("0")) THEN '['||item||','||substr(points,2)
@@ -78,7 +91,7 @@ public enum SpatialBlocks {
                     LIMIT -1 OFFSET 0))
             END
           FROM (SELECT jsonb(points) AS data,json_array_length(points) AS n,json(\(point)) AS item LIMIT -1 OFFSET 0)
-        ) WHERE \(owner(latitude,longitude,id));
+        ) AS batch LIMIT -1 OFFSET 0)) WHERE \(owner(latitude,longitude,id));
         SELECT CASE WHEN changes()!=1 THEN RAISE(ABORT,'missing spatial owner') END;
         """
     }
@@ -91,9 +104,9 @@ public enum SpatialBlocks {
 
     public static func remove(latitude:String, longitude:String, id:String) -> String {
         """
-        UPDATE spatial_blocks SET summary=NULL,points=json_remove(points,coalesce((
+        UPDATE spatial_blocks SET (points,summary)=(SELECT batch,\(bounds) FROM (SELECT json_remove(points,coalesce((
           SELECT '$['||pos||']' FROM \(positions) WHERE pos<json_array_length(points) AND json_extract(points,'$['||pos||'][0]')=\(id)
-        ),RAISE(ABORT,'missing point'))) WHERE \(owner(latitude,longitude,id));
+        ),RAISE(ABORT,'missing point'))) AS batch LIMIT -1 OFFSET 0)) WHERE \(owner(latitude,longitude,id));
         SELECT CASE WHEN changes()!=1 THEN RAISE(ABORT,'missing spatial owner') END;
         """
     }
