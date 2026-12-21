@@ -42,3 +42,14 @@ The edit path certifies uniform blocks in one scan. Mixed edits use a
 bounded grouping of at most 32 points, otherwise invalidate the optional
 frequency value. Build-time grouping can inspect the full leaf. Seek the
 ordered insertion offset by binary search. Split only at 601 entries.
+
+### Read-only relation ownership
+
+Opening a read-only relation pins a single SQLite snapshot for the owner's
+lifetime. Concurrent commits must not change the values observed by a migration
+cursor. Missing inputs fail without creating a file. Finalization closes that
+snapshot. The hosted adapter owns statement framing, row transport and reuse
+under the current version. Accept only compiler-issued SELECTs with bounded
+arguments, a single active lease and owned replies. Reject embedded delimiters,
+oversized responses and missing leases. Never cache across revision changes
+or failed observations. No new storage authority or connection per page.

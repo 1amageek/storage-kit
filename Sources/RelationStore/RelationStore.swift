@@ -25,6 +25,12 @@ public final class RelationStore {
         handle = pointer
         try perform("PRAGMA foreign_keys=ON")
         guard try rows("PRAGMA foreign_keys", limit: 1) == [[.integer(1)]] else { throw Failure.invalid }
+        if readOnly {
+            // SQLite establishes a snapshot at the first read, not at BEGIN.
+            // Finalizing this read-only handle releases the snapshot.
+            try perform("BEGIN")
+            _ = try rows("SELECT rootpage FROM sqlite_schema LIMIT 1", limit: 1)
+        }
     }
 
     deinit { sqlite3_close_v2(handle) }
