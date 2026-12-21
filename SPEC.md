@@ -53,3 +53,20 @@ under the current version. Accept only compiler-issued SELECTs with bounded
 arguments, a single active lease and owned replies. Reject embedded delimiters,
 oversized responses and missing leases. Never cache across revision changes
 or failed observations. No new storage authority or connection per page.
+
+## Prepared operations
+
+A prepared access to hosted relations has a fixed binding count. Only
+validated identifiers and typed operations may produce statements. Data
+parameters stay outside the command. Execution uses the transaction and
+meter of the current owner. Inspection of engine metadata is read-only.
+
+Relation work uses the same cancellation boundary as transaction iteration on
+all targets. Cancellation before admission consumes no work. The standard
+and Embedded conformance reactors must both compile and execute under the
+matching Swift 6.4.1 SDKs.
+
+The local measurement host imports a trusted snapshot through a read-only
+handle in bounded batches. It executes the same compiled mutation and
+value checks as the serving host. A preview aborts even after successful
+verification. Malformed data and partial writes abort the transaction.

@@ -24,7 +24,7 @@ public final class RelationWork: Sendable {
     public var units: UInt64 { consumed.withLock { $0 } }
 
     package func charge(_ amount: UInt64) throws {
-        try Task.checkCancellation()
+        try ensureStorageTaskIsActive()
         try consumed.withLock { current in
             guard amount <= maximumUnits - current else { throw Failure.exhausted }
             current += amount

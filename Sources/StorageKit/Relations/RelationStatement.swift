@@ -31,7 +31,7 @@ extension RelationPlan {
         }
         if !sorting.isEmpty || after != nil {
             guard case .select = action, table.columns.first == .text, !sorting.isEmpty,
-                  sorting.count <= 32, Set(sorting.map(\.field)).count == sorting.count,
+                  sorting.count <= 32, Set(sorting.map { $0.field }).count == sorting.count,
                   sorting.contains(where: { $0.field == 0 }), after == nil || after?.count == sorting.count,
                   after == nil || offset == 0 else { throw Failure.invalid }
         }
