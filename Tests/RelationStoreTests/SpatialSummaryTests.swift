@@ -37,3 +37,12 @@ import Testing
     try db.perform("INSERT INTO places VALUES('002',34,-15)")
     try check(601)
 }
+
+@Test func containmentRequiresCompleteBoundsAndKnownCount() throws {
+    let db = try RelationStore(path: ":memory:")
+    let test = SpatialBlocks.contained(west:"170",south:"-10",east:"-170",north:"10",crossing:true)
+    let sql = "SELECT "+test+" FROM (SELECT ? AS summary)"
+    for (value, expected) in [("[0,1,175,179,1,2,1,2]",1),("[0,1,-179,-175,1,2,1,2]",1),("[0,1,-179,179,1,2,1,2]",0),("[0,11,175,179,1,2,1,2]",0),("null",0)] {
+        #expect(try db.rows(sql,[.text(value)],limit:1) == [[.integer(Int64(expected))]])
+    }
+}

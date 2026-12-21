@@ -116,3 +116,14 @@ public enum SpatialBlocks {
         "spatial_blocks WHERE north BETWEEN ("+band(south)+") AND coalesce((SELECT min(north) FROM spatial_blocks WHERE north>("+band(north)+")),91)"
     }
 }
+
+extension SpatialBlocks {
+    /// A block crossing a gap cannot certify containment, even if both
+    /// endpoints are in the query. Unknown bounds require point checks.
+    public static func contained(west: String, south: String, east: String, north: String, crossing: Bool) -> String {
+        let join = crossing ? " OR " : " AND "
+        return "coalesce((summary->>7)>0 AND (summary->>0)>=" + south +
+            " AND (summary->>1)<=" + north + " AND ((summary->>2)>=" +
+            west + join + "(summary->>3)<=" + east + "),0)"
+    }
+}
