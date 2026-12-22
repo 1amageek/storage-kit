@@ -147,3 +147,37 @@ test("dispatchBytes handles SRQ1 relation read frames and rejects write SQL", ()
     db.close();
   }
 });
+
+test("one exclusive read pins metadata only until release, including failure", async () => {
+  const {host,db,resetCount,getCount} = createSQLiteHost();
+  try {
+    const store = host.store;
+    resetCount();
+    await assert.rejects(host.withExclusiveRead(async () => {
+      assert.equal(store.currentCommitVersion(),0n);
+      store.verifyReadConflicts(0n,[{begin:Uint8Array.of(1),end:Uint8Array.of(2)}]);
+      assert.equal(store.currentCommitVersion(),0n);
+      assert.equal(getCount(),1);
+      throw Error("cancel");
+    }),/cancel/);
+    db.exec("UPDATE storagekit_metadata SET value='1' WHERE key='commitVersion'");
+    await host.withExclusiveRead(async () => assert.equal(store.currentCommitVersion(),1n));
+  } finally { db.close(); }
+});
+
+test("relation reads cannot hide a mutation in a common table expression", () => {
+  const {host,db} = createSQLiteHost();
+  try {
+    db.exec("CREATE TABLE facts(id INTEGER)");
+    const frame = StorageKitWireWriter.encodeExact(writer => {
+      writer.writeUInt32(0x31515253);
+      writer.writeString(nameForPartitionIdentity(partitionIdentity));
+      writer.writeInt64(0n);
+      writer.writeString("WITH v AS (SELECT 1) INSERT INTO facts SELECT * FROM v RETURNING id");
+      writer.writeUInt32(1);
+      writer.writeUInt32(0);
+    });
+    host.dispatchBytes(frame);
+    assert.equal(db.prepare("SELECT COUNT(*) n FROM facts").get().n,0);
+  } finally { db.close(); }
+});

@@ -90,3 +90,12 @@ Stage edits using the stable physical key so the transaction's immediate
 verification is an indexed seek. The logical view belongs to offline audits.
 For every step of the twenty-insertion rehearsal check the same single-ID
 admission as the first insertion, including confirmation reads.
+
+### Sealed relation reads
+
+A remote read of selected ranks must use the normalized tables written by
+the relation writer. An optional cover is not part of that schema. The
+adapter must not retry a failed statement against a different authority.
+The native archive cursor accepts only named table projections on an
+isolated read-only copy, checks every step and retains no open cursor after
+the synchronous visit. It never opens a writable storage engine.

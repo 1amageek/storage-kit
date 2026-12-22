@@ -41,6 +41,7 @@ export class StorageKitSQLiteStore {
     this.sql = sql;
     this.transactionSync = transactionSync;
     this.initialized = false;
+    this.readScope = null;
     this.verifiedPartitionIdentityName = null;
   }
 
@@ -95,14 +96,19 @@ export class StorageKitSQLiteStore {
         "Unsupported StorageKit Durable Object schema version"
       );
     }
-    return requiredMetadataKeys.every((key) => metadata.has(key));
+    this.initialized = requiredMetadataKeys.every((key) => metadata.has(key));
+    return this.initialized;
   }
 
   dispatch(request) {
     this.requireInitialized();
+    if (this.readScope && request.operation === operation.commit &&
+        (request.mutations.length || request.writeConflictRanges.length)) {
+      throw StorageKitWireError.invalidOperation("Mutation during an exclusive read");
+    }
     this.bindOrVerifyPartitionIdentity(
       request.partitionIdentity,
-      request.operation === operation.commit
+      !this.readScope && request.operation === operation.commit
     );
     switch (request.operation) {
       case operation.readiness:
@@ -609,7 +615,7 @@ export class StorageKitSQLiteStore {
     if (observedVersion > currentVersion) {
       throw StorageKitWireError.transactionConflict();
     }
-    if (readConflictRanges.length === 0) {
+    if (observedVersion === currentVersion || readConflictRanges.length === 0) {
       return;
     }
     if (observedVersion < this.minimumRetainedConflictVersion()) {
@@ -798,7 +804,8 @@ export class StorageKitSQLiteStore {
   }
 
   currentCommitVersion() {
-    return BigInt(this.requireMetadata("commitVersion"));
+    if (!this.readScope) return BigInt(this.requireMetadata("commitVersion"));
+    return this.readScope.version ??= BigInt(this.requireMetadata("commitVersion"));
   }
 
   metadataInteger(key) {
@@ -1355,5 +1362,5 @@ function isReadOnlyRelationSQL(sql) {
   if (trimmed.length === 0 || trimmed.includes(";")) {
     return false;
   }
-  return /^(?:SELECT|WITH)\b/i.test(trimmed);
+  return /^SELECT\b/i.test(trimmed);
 }

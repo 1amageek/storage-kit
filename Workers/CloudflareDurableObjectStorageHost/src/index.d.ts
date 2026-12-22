@@ -37,5 +37,6 @@ export declare class StorageKitDurableObjectHost {
 
   migrate(): void;
   hasCurrentSchema(): boolean;
+  withExclusiveRead<T>(operation: () => Promise<T>): Promise<T>;
   dispatchBytes(bytes: Uint8Array): Uint8Array;
 }

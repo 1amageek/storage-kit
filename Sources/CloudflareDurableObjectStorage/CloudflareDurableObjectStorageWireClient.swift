@@ -288,7 +288,7 @@ extension CloudflareDurableObjectStorageWireClient {
         guard !plan.isMutation, version >= 0, transport.callExecution == .synchronous else {
             throw RelationPlan.Failure.unsupported
         }
-        let statements = try plan.compile(postgres: false, covered: true)
+        let statements = try plan.compile(postgres: false)
         guard statements.count == 1, let statement = statements.first, statement.maximum <= 4096,
               statement.arguments.count <= 100, statement.text.utf8.count <= 81920 else {
             throw RelationPlan.Failure.invalid

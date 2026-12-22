@@ -16,6 +16,17 @@ export class StorageKitDurableObjectHost {
     return this.store.hasCurrentSchema();
   }
 
+  // The caller holds exclusive access to this owner for the entire operation.
+  async withExclusiveRead(operation) {
+    if (this.store.readScope) throw StorageKitWireError.invalidOperation("Overlapping read lease");
+    this.store.readScope = {};
+    try {
+      return await operation();
+    } finally {
+      this.store.readScope = null;
+    }
+  }
+
   dispatchBytes(bytes) {
     try {
       const view = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
