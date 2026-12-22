@@ -30,6 +30,46 @@ public struct TransactionCheckpointConformanceCase<Engine: StorageEngine>: Senda
         return access
     }
 
+
+    /// Verifies shared visibility and rollback of base rows, indexes and keyed writes.
+    public func verifyRelationCheckpoints() async throws {
+        try await withEngine { engine in
+            let table = RelationPlan.Table(88, columns: [.text, .text])
+            let read = RelationPlan(scope: "items", table: table, action: .select(fields: [1], limit: 1))
+            let transaction = try self.transaction(engine)
+            let access = try self.checkpointAccess(transaction)
+            do {
+                _ = try await transaction.executeRelation(.init(scope: "items", table: table,
+                    action: .create(unique: [], indexes: [])))
+                _ = try await transaction.executeRelation(.init(scope: "items", table: table,
+                    action: .replace([.text("id"), .text("initial")])))
+                let first = try await access.createCheckpoint()
+                _ = try await transaction.executeRelation(.init(scope: "items", table: table,
+                    action: .replace([.text("id"), .text("second")])))
+                try transaction.setValue([2], for: [1])
+                let inner = try await access.createCheckpoint()
+                _ = try await transaction.executeRelation(.init(scope: "items", table: table,
+                    action: .remove("id")))
+                try require(try await transaction.executeRelation(read).isEmpty, "CP-SQL", "delete was invisible")
+                try await access.rollback(to: inner)
+                let changed = try await transaction.executeRelation(read)
+                try require(changed == [[.text("second")]], "CP-SQL", "nested rollback lost replacement")
+                try await access.release(inner)
+                try await access.rollback(to: first)
+                try require(try await transaction.getValue(for: [1]) == nil, "CP-SQL", "key survived rollback")
+                try await access.release(first)
+                try await transaction.commit()
+            } catch {
+                try await transaction.cancel()
+                throw error
+            }
+            let next = try self.transaction(engine)
+            let stored = try await next.executeRelation(read)
+            try await next.cancel()
+            try require(stored == [[.text("initial")]], "CP-SQL", "commit replayed reverted rows")
+        }
+    }
+
     public func verifyTokens() async throws {
         try await withEngine { engine in
             let transaction = try self.transaction(engine)

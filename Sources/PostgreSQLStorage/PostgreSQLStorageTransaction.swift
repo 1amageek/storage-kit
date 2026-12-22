@@ -243,7 +243,13 @@ public final class PostgreSQLStorageTransaction: Transaction, Sendable {
                 throw TransactionCheckpointError.configurationAfterAdmission
             }
             checkpoint.journal = TransactionJournal(
-                limits: limits, backend: .postgreSQL, mutationByteMeter: mutationByteMeter
+                limits: limits, backend: .postgreSQL, mutationByteMeter: mutationByteMeter,
+                executeCheckpoint: { [weak self] command in
+                    guard let self else { throw TransactionCheckpointError.closed }
+                    let connection = try await self.ensureConnection()
+                    let rows = try await connection.query(PostgresQuery(unsafeSQL: command), logger: self.logger)
+                    for try await _ in rows { throw RelationPlan.Failure.corrupt }
+                }
             )
         }
     }
@@ -1609,13 +1615,6 @@ public final class PostgreSQLStorageTransaction: Transaction, Sendable {
         do {
             _ = try await transactionVersion(connection: connection)
             try await flushWriteBuffer(connection: connection)
-            if let journal = checkpointState.withLock({ $0.journal }) {
-                for statement in journal.pendingIndexWrites {
-                    let query = Self.relationQuery(statement)
-                    let rows = try await connection.query(query, logger: logger)
-                    for try await _ in rows { throw RelationPlan.Failure.corrupt }
-                }
-            }
         } catch {
             let originalError = storageError(from: error, operation: .write)
             let result = await rollbackAfterKnownFailure(
@@ -2141,12 +2140,18 @@ extension PostgreSQLStorageTransaction {
         let operation: StorageOperation = plan.isMutation ? .write : .read
         try state.withLock { try Self.validateOpen($0.lifecycle, operation: operation) }
         guard !isNested else { throw RelationPlan.Failure.unsupported }
+        let statements = try plan.compile(postgres: true, partition: tableName)
         if let journal = try admittedJournal() {
-            try journal.stageIndex(plan, postgres: true, partition: tableName)
-            return []
+            return try await journal.withRelation(statements, mutation: plan.isMutation) {
+                try await self.performRelation(plan, statements: statements, operation: operation)
+            }
         }
+        return try await performRelation(plan, statements: statements, operation: operation)
+    }
+
+    private func performRelation(_ plan: RelationPlan, statements: [RelationPlan.Statement],
+                                 operation: StorageOperation) async throws -> [[RelationPlan.Value]] {
         do {
-            let statements = try plan.compile(postgres: true, partition: tableName)
             if plan.isMutation { try mutationByteMeter.admit(statements) }
             let connection = try await ensureConnection()
             try await flushWriteBuffer(connection: connection)

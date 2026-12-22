@@ -120,7 +120,13 @@ public final class SQLiteStorageTransaction:
                 throw TransactionCheckpointError.configurationAfterAdmission
             }
             state.journal = TransactionJournal(
-                limits: limits, backend: .sqlite, mutationByteMeter: mutationByteMeter
+                limits: limits, backend: .sqlite, mutationByteMeter: mutationByteMeter,
+                executeCheckpoint: { [weak self] command in
+                    guard let self else { throw TransactionCheckpointError.closed }
+                    try await self.ensureBackendStarted()
+                    try await self.coordinator.executeCheckpoint(rootIdentifier: self.rootIdentifier,
+                        transactionIdentifier: self.identifier, command: command)
+                }
             )
         }
     }
@@ -709,12 +715,6 @@ public final class SQLiteStorageTransaction:
         do {
             let writes = try await journal.sealForCommit().map(Self.nativeMutation)
             if let error = journalFailure.error { throw error }
-            let statements = journal.pendingIndexWrites
-            if !statements.isEmpty {
-                try await ensureBackendStarted()
-                _ = try await coordinator.executeRelation(rootIdentifier: rootIdentifier,
-                    transactionIdentifier: identifier, writes: [], statements: statements)
-            }
             let result = await performNativeCommit(additionalWrites: writes)
             do {
                 switch result {
@@ -1249,21 +1249,18 @@ extension SQLiteStorageTransaction {
 extension SQLiteStorageTransaction {
     public func executeRelation(_ plan: RelationPlan) async throws -> [[RelationPlan.Value]] {
         let operation: StorageOperation = plan.isMutation ? .write : .read
+        let statements = try plan.compile(postgres: false)
         if let journal = try admittedJournal(operation: operation) {
-            if plan.isMutation {
-                try journal.stageIndex(plan, postgres: false)
-                return []
-            }
-            return try await journal.readRelation {
-                try await self.performRelation(plan, operation: operation)
+            return try await journal.withRelation(statements, mutation: plan.isMutation) {
+                try await self.performRelation(plan, statements: statements, operation: operation)
             }
         }
-        return try await performRelation(plan, operation: operation)
+        return try await performRelation(plan, statements: statements, operation: operation)
     }
 
-    private func performRelation(_ plan: RelationPlan, operation: StorageOperation) async throws -> [[RelationPlan.Value]] {
+    private func performRelation(_ plan: RelationPlan, statements: [RelationPlan.Statement],
+                                 operation: StorageOperation) async throws -> [[RelationPlan.Value]] {
         do {
-            let statements = try plan.compile(postgres: false)
             if plan.isMutation { try mutationByteMeter.admit(statements) }
             let writes = try takeWrites(operation: operation)
             try await ensureBackendStarted()

@@ -761,6 +761,12 @@ actor SQLiteTransactionCoordinator {
 }
 
 extension SQLiteTransactionCoordinator {
+    func executeCheckpoint(rootIdentifier: UInt64, transactionIdentifier: UInt64, command: String) async throws {
+        try await ensureRoot(identifier: rootIdentifier)
+        try requireTopTransaction(rootIdentifier: rootIdentifier, transactionIdentifier: transactionIdentifier, operation: .execute)
+        try connection.execute(command, operation: .execute)
+    }
+
     func executeRelation(rootIdentifier: UInt64, transactionIdentifier: UInt64,
                          writes: [SQLiteWriteOperation], statements: [RelationPlan.Statement]) async throws -> [[RelationPlan.Value]] {
         try await ensureRoot(identifier: rootIdentifier)

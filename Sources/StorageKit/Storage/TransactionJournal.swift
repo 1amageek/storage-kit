@@ -25,7 +25,10 @@ public final class TransactionJournal: TransactionCheckpointAccess, Sendable {
     }
     private struct State: Sendable {
         var entries: [Entry] = []
-        var relations: [(statement: RelationPlan.Statement, bytes: Int)] = []
+        var relationCharges: [Int] = []
+        var materializedDepth = 0
+        var transitionInProgress = false
+        var transitionFailed = false
         var pendingEntries = 0
         var markers: [Marker] = []
         var nextMarker: UInt64 = 0
@@ -40,11 +43,23 @@ public final class TransactionJournal: TransactionCheckpointAccess, Sendable {
     let backend: StorageBackend
     private let mutationByteMeter: TransactionMutationByteMeter
 
-    public init(
+    private let executeCheckpoint: (@Sendable (String) async throws -> Void)?
+
+    public convenience init(
         limits: TransactionCheckpointLimits,
         backend: StorageBackend,
         mutationByteMeter: TransactionMutationByteMeter
     ) {
+        self.init(limits: limits, backend: backend, mutationByteMeter: mutationByteMeter, executeCheckpoint: nil)
+    }
+
+    package init(
+        limits: TransactionCheckpointLimits,
+        backend: StorageBackend,
+        mutationByteMeter: TransactionMutationByteMeter,
+        executeCheckpoint: (@Sendable (String) async throws -> Void)?
+    ) {
+        self.executeCheckpoint = executeCheckpoint
         self.activity = TransactionJournalActivity(limits: limits)
         self.backend = backend
         self.mutationByteMeter = mutationByteMeter
@@ -75,49 +90,68 @@ public final class TransactionJournal: TransactionCheckpointAccess, Sendable {
         return try TransactionJournalContext.$operation.withValue(lease, operation: operation)
     }
 
-    /// Reads require an empty pending index overlay. They use the
-    /// transaction snapshot and participate in its checkpoint barriers.
-    package func readRelation<Result: Sendable>(
-        _ read: @Sendable () async throws -> Result
+    /// Materialize outstanding markers only before the first write beneath them.
+    /// A key-only checkpoint never acquires a backend connection.
+    package func withRelation<Result: Sendable>(
+        _ statements: [RelationPlan.Statement], mutation: Bool,
+        perform: @Sendable () async throws -> Result
     ) async throws -> Result {
         try beginOperation()
         defer { activity.endOperation() }
-        guard state.withLock({ $0.relations.isEmpty }) else { throw RelationPlan.Failure.unsupported }
-        return try await read()
+        let markers = try state.withLock { state -> [UInt64] in
+            guard !state.transitionFailed else { throw TransactionCheckpointError.closed }
+            guard !state.transitionInProgress else { throw TransactionCheckpointError.busy }
+            guard mutation, state.materializedDepth < state.markers.count else { return [] }
+            state.transitionInProgress = true
+            return state.markers.dropFirst(state.materializedDepth).map(\.identifier)
+        }
+        if !markers.isEmpty {
+            defer { state.withLock { $0.transitionInProgress = false } }
+            for identifier in markers {
+                try await transition("SAVEPOINT", identifier: identifier)
+                state.withLock { $0.materializedDepth += 1 }
+            }
+        }
+        if mutation { try reserveRelation(statements) }
+        return try await perform()
     }
 
-    /// Retain only database mutations whose results are not read before commit.
-    /// Checkpoints and item mutations share the same barrier and retention budget.
-    package func stageIndex(_ plan: RelationPlan, postgres: Bool, partition: String = "") throws {
-        try beginOperation()
-        defer { activity.endOperation() }
-        switch plan.action {
-        case .create, .replace, .remove: break
-        default: throw RelationPlan.Failure.unsupported
+    private func transition(_ command: String, identifier: UInt64) async throws {
+        guard let executeCheckpoint else { throw RelationPlan.Failure.unsupported }
+        do {
+            try await executeCheckpoint("\(command) storagekit_checkpoint_\(identifier)")
+        } catch {
+            state.withLock { $0.transitionFailed = true }
+            throw error
         }
-        guard plan.table.columns.first == .text, plan.isDerivedIndex else { throw RelationPlan.Failure.unsupported }
-        let statements = try plan.compile(postgres: postgres, partition: partition)
-        try mutationByteMeter.admit(statements)
+    }
+
+    private func restoreDepth(_ checkpoint: TransactionCheckpoint, retaining: Bool) async throws {
+        let depth = try state.withLock { state -> Int? in
+            let index = try markerIndex(checkpoint, state: state)
+            return index < state.materializedDepth ? index : nil
+        }
+        guard let depth else { return }
+        try await transition(retaining ? "ROLLBACK TO SAVEPOINT" : "RELEASE SAVEPOINT", identifier: checkpoint.identifier)
+        state.withLock { $0.materializedDepth = retaining ? depth + 1 : depth }
+    }
+
+    private func reserveRelation(_ statements: [RelationPlan.Statement]) throws {
         let entries = statements.map { statement in
             var bytes = statement.text.utf8.count + MemoryLayout<RelationPlan.Statement>.stride
             bytes += statement.arguments.count * MemoryLayout<RelationPlan.Value>.stride
             for value in statement.arguments {
                 if case .text(let text) = value { bytes += text.utf8.count }
             }
-            return (statement: statement, bytes: bytes)
+            return bytes
         }
         try activity.consumeWork(entries.count)
         try state.withLock { state in
-            let used = state.entries.count + state.relations.count + state.provenance.count + state.pendingEntries
+            let used = state.entries.count + state.relationCharges.count + state.provenance.count + state.pendingEntries
             try requireEntryCapacity(used + entries.count)
-            try activity.reserve(entries.reduce(0) { $0 + $1.bytes })
-            state.relations.append(contentsOf: entries)
+            try activity.reserve(entries.reduce(0, +))
+            state.relationCharges.append(contentsOf: entries)
         }
-    }
-
-    /// The committing adapter reads this only after sealForCommit has drained operations.
-    package var pendingIndexWrites: [RelationPlan.Statement] {
-        state.withLock { $0.relations.map { $0.statement } }
     }
 
     public func performOperation(
@@ -154,7 +188,7 @@ public final class TransactionJournal: TransactionCheckpointAccess, Sendable {
         try beginOperation()
         defer { activity.endOperation() }
         try state.withLock { state in
-            try requireEntryCapacity(state.entries.count + state.relations.count + state.provenance.count + state.pendingEntries + 1)
+            try requireEntryCapacity(state.entries.count + state.relationCharges.count + state.provenance.count + state.pendingEntries + 1)
             state.pendingEntries += 1
         }
         var charge = 0
@@ -243,7 +277,7 @@ public final class TransactionJournal: TransactionCheckpointAccess, Sendable {
                 let identifier = state.nextMarker
                 state.nextMarker += 1
                 state.markers.append(Marker(
-                    identifier: identifier, entries: state.entries.count, relations: state.relations.count,
+                    identifier: identifier, entries: state.entries.count, relations: state.relationCharges.count,
                     provenance: state.provenance.count, suppressNext: state.suppressNext
                 ))
                 return TransactionCheckpoint(attempt: identity, identifier: identifier)
@@ -254,13 +288,14 @@ public final class TransactionJournal: TransactionCheckpointAccess, Sendable {
     public func rollback(to checkpoint: TransactionCheckpoint) async throws {
         try validate(checkpoint)
         try await barrier {
+            try await restoreDepth(checkpoint, retaining: true)
             try state.withLock { state in
                 let index = try markerIndex(checkpoint, state: state)
                 let marker = state.markers[index]
                 for entry in state.entries.dropFirst(marker.entries) { activity.release(entry.bytes) }
                 state.entries.removeSubrange(marker.entries...)
-                for entry in state.relations.dropFirst(marker.relations) { activity.release(entry.bytes) }
-                state.relations.removeSubrange(marker.relations...)
+                for entry in state.relationCharges.dropFirst(marker.relations) { activity.release(entry) }
+                state.relationCharges.removeSubrange(marker.relations...)
                 for entry in state.provenance.dropFirst(marker.provenance) { entry.witness.invalidate() }
                 state.provenance.removeSubrange(marker.provenance...)
                 state.markers.removeSubrange((index + 1)...)
@@ -272,6 +307,7 @@ public final class TransactionJournal: TransactionCheckpointAccess, Sendable {
     public func release(_ checkpoint: TransactionCheckpoint) async throws {
         try validate(checkpoint)
         try await barrier {
+            try await restoreDepth(checkpoint, retaining: false)
             try state.withLock { state in
                 let index = try markerIndex(checkpoint, state: state)
                 state.markers.removeSubrange(index...)
@@ -291,7 +327,7 @@ public final class TransactionJournal: TransactionCheckpointAccess, Sendable {
         return index
     }
 
-    private func barrier<Result>(_ operation: () throws -> Result, sealing: Bool = false, chargeWork: Bool = true) async throws -> Result {
+    private func barrier<Result>(_ operation: () async throws -> Result, sealing: Bool = false, chargeWork: Bool = true) async throws -> Result {
         if TransactionJournalContext.operation?.journal === self {
             throw TransactionCheckpointError.barrierInsideOperation
         }
@@ -318,7 +354,7 @@ public final class TransactionJournal: TransactionCheckpointAccess, Sendable {
             throw error
         }
         do {
-            let result = try operation()
+            let result = try await operation()
             if sealing { activity.seal() } else { activity.reopen() }
             return result
         } catch {
@@ -329,7 +365,12 @@ public final class TransactionJournal: TransactionCheckpointAccess, Sendable {
     }
 
     public func sealForCommit() async throws -> [TransactionJournalMutation] {
-        try await barrier({ state.withLock { $0.entries.map { $0.mutation } } }, sealing: true)
+        try await barrier({
+            try state.withLock { state in
+                guard !state.transitionFailed else { throw TransactionCheckpointError.closed }
+                return state.entries.map { $0.mutation }
+            }
+        }, sealing: true)
     }
 
     public func close(committed: Bool) async throws {
@@ -364,8 +405,8 @@ public final class TransactionJournal: TransactionCheckpointAccess, Sendable {
                 if publish { entry.witness.publish() } else { entry.witness.invalidate() }
             }
             state.entries.removeAll(keepingCapacity: false)
-            for entry in state.relations { activity.release(entry.bytes) }
-            state.relations.removeAll(keepingCapacity: false)
+            for entry in state.relationCharges { activity.release(entry) }
+            state.relationCharges.removeAll(keepingCapacity: false)
             state.markers.removeAll(keepingCapacity: false)
             state.provenance.removeAll(keepingCapacity: false)
             state.suppressNext = false
@@ -374,7 +415,7 @@ public final class TransactionJournal: TransactionCheckpointAccess, Sendable {
 
     package func recordDirectoryProvenance(address: StorageAddress, prefix: ByteString) throws -> DirectoryProvenance {
         try state.withLock { state in
-            try requireEntryCapacity(state.entries.count + state.relations.count + state.provenance.count + state.pendingEntries + 1)
+            try requireEntryCapacity(state.entries.count + state.relationCharges.count + state.provenance.count + state.pendingEntries + 1)
             try activity.consumeWork(1)
             let witness = DirectoryProvenance()
             state.provenance.append(ProvenanceEntry(address: address, prefix: prefix, witness: witness))

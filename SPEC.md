@@ -102,3 +102,16 @@ selects the same ordered parent slice in a single scoped transaction.
 A finite cohort check must not probe an auxiliary membership index for each
 observation. Keep the member and policy range seek, validate every cohort,
 preserve sparse cohorts, invalid evidence rejection and deterministic ranking.
+
+### SQL rows in checkpointed transactions
+
+SQLite and serializable PostgreSQL transactions must expose primary and derived
+relation writes immediately to subsequent database operations in the same
+transaction. A checkpoint couples the native SQL savepoint and logical journal
+position under one operation barrier. Rollback keeps the selected marker and
+discards all later writes and markers. Release removes the selected marker and
+descendants without undoing their writes. Cancellation rolls back the outer
+transaction, including DDL. A failed backend transition must prevent commit.
+Retain bounded accounting for mutations, marker depth, entries and work.
+No relation replay at commit, cross-transaction visibility or full row overlay.
+Verify both adapters with the same nested mutation, visibility and reopen cases.

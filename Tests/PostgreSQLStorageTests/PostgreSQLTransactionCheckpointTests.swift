@@ -21,6 +21,10 @@ struct PostgreSQLTransactionCheckpointTests {
         try await PostgreSQLStorageEngine(configuration: Self.configuration())
     }
 
+    @Test func relationCheckpoints() async throws {
+        try await conformance.verifyRelationCheckpoints()
+    }
+
     @Test func tokens() async throws {
         try await conformance.verifyTokens()
     }
@@ -146,7 +150,8 @@ extension PostgreSQLTransactionCheckpointTests {
             let marker = try await owner.createCheckpoint()
             _ = try await tx.executeRelation(.init(scope: "scope", table: table, action: .replace([.text("drop"), .integer(2)]), isDerivedIndex: true))
             try await owner.rollback(to: marker)
-            await #expect(throws: RelationPlan.Failure.self) { try await tx.executeRelation(query) }
+            let visible = try await tx.executeRelation(query)
+            #expect(visible == [[.text("keep")]])
             try await tx.commit()
         } catch {
             try await tx.cancel()
