@@ -1,7 +1,0 @@
-#!/bin/bash
-set -euo pipefail
-src="$(cd "$(dirname "$0")/../Sources/RelationStore" && pwd)"
-output="$1"
-shift
-swiftc "$@" -module-name RelationStore -emit-module -emit-module-path "$output/RelationStore.swiftmodule" \
- "$src"/{OrderedLeaves,SpatialBlocks,ReadRequest}.swift "$src/Hosted/ReadLease.swift"
