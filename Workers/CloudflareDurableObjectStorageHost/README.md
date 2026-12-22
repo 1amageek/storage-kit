@@ -82,12 +82,12 @@ application that imports this host.
 ## Distribution
 
 The package version uses npm-compatible numeric SemVer. Git release
-`26.1221.0` therefore contains package version `26.1221.0`. Consumers install
+`26.1222.0` therefore contains package version `26.1222.0`. Consumers install
 the immutable archive attached to that GitHub release rather than depending on
 a sibling repository checkout:
 
 ```bash
-npm install --save-exact https://github.com/1amageek/storage-kit/releases/download/26.1221.0/storage-kit-cloudflare-durable-object-storage-host-26.1221.0.tgz
+npm install --save-exact https://github.com/1amageek/storage-kit/releases/download/26.1222.0/storage-kit-cloudflare-durable-object-storage-host-26.1222.0.tgz
 ```
 
 ### Swift checkpoint persistence probe
