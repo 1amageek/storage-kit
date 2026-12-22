@@ -103,7 +103,7 @@ public final class TransactionJournal: TransactionCheckpointAccess, Sendable {
             guard !state.transitionInProgress else { throw TransactionCheckpointError.busy }
             guard mutation, state.materializedDepth < state.markers.count else { return [] }
             state.transitionInProgress = true
-            return state.markers.dropFirst(state.materializedDepth).map(\.identifier)
+            return state.markers.dropFirst(state.materializedDepth).map { $0.identifier }
         }
         if !markers.isEmpty {
             defer { state.withLock { $0.transitionInProgress = false } }
