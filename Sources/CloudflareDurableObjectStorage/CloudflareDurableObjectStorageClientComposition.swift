@@ -20,6 +20,10 @@ public final class CloudflareDurableObjectStorageClientComposition:
         @Sendable (
             StorageWireReadRequest
         ) async throws -> StorageWireReadResponse
+    private let readBatchOperation:
+        @Sendable (
+            StorageWireReadBatchRequest
+        ) async throws -> StorageWireReadBatchResponse
     private let rangeOperation:
         @Sendable (
             StorageWireRangeRequest
@@ -49,6 +53,9 @@ public final class CloudflareDurableObjectStorageClientComposition:
         self.readOperation = { request in
             try await client.read(request)
         }
+        self.readBatchOperation = { request in
+            try await client.readBatch(request)
+        }
         self.rangeOperation = { request in
             try await client.range(request)
         }
@@ -70,6 +77,12 @@ public final class CloudflareDurableObjectStorageClientComposition:
         _ request: StorageWireReadRequest
     ) async throws -> StorageWireReadResponse {
         try await readOperation(request)
+    }
+
+    public func readBatch(
+        _ request: StorageWireReadBatchRequest
+    ) async throws -> StorageWireReadBatchResponse {
+        try await readBatchOperation(request)
     }
 
     public func range(

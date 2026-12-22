@@ -7,6 +7,8 @@ import {
 } from "./StorageKitWireConstants.js";
 import { StorageKitWireError } from "./StorageKitWireError.js";
 import { storageKitWireLimits } from "./StorageKitWireLimits.js";
+import { StorageKitWireReader } from "./StorageKitWireReader.js";
+import { StorageKitWireWriter } from "./StorageKitWireWriter.js";
 import { materializeMutation } from "./StorageKitVersionstamp.js";
 
 const schemaVersion = 1;
@@ -39,6 +41,7 @@ export class StorageKitSQLiteStore {
     this.sql = sql;
     this.transactionSync = transactionSync;
     this.initialized = false;
+    this.verifiedPartitionIdentityName = null;
   }
 
   migrate() {
@@ -97,7 +100,10 @@ export class StorageKitSQLiteStore {
 
   dispatch(request) {
     this.requireInitialized();
-    this.bindOrVerifyPartitionIdentity(request.partitionIdentity);
+    this.bindOrVerifyPartitionIdentity(
+      request.partitionIdentity,
+      request.operation === operation.commit
+    );
     switch (request.operation) {
       case operation.readiness:
         return this.readiness();
@@ -111,9 +117,97 @@ export class StorageKitSQLiteStore {
         return this.rangeSize(request);
       case operation.rangeSplitPoints:
         return this.rangeSplitPoints(request);
+      case operation.readBatch:
+        return this.readBatch(request);
       default:
         throw StorageKitWireError.unknownOperation(request.operation);
     }
+  }
+
+  dispatchRelation(bytes) {
+    this.requireInitialized();
+    const reader = new StorageKitWireReader(bytes);
+    const magic = reader.readUInt32();
+    if (magic !== 0x31515253) {
+      throw StorageKitWireError.invalidOperation("Invalid relation wire magic");
+    }
+    const durableObjectName = reader.readString(4096, "Relation partition identity");
+    const version = validatedVersion(reader.readInt64());
+    const sql = reader.readString(81920, "Relation SQL");
+    const maximum = reader.readUInt32();
+    if (maximum > 4096) {
+      throw StorageKitWireError.limitExceeded("Relation row limit", 4096);
+    }
+    const argumentCount = reader.readUInt32();
+    if (argumentCount > 100) {
+      throw StorageKitWireError.limitExceeded("Relation argument count", 100);
+    }
+    const args = [];
+    for (let index = 0; index < argumentCount; index += 1) {
+      const tag = reader.readUInt8();
+      if (tag === 1) {
+        const intVal = reader.readInt64();
+        args.push(
+          intVal >= -9007199254740991n && intVal <= 9007199254740991n
+            ? Number(intVal)
+            : intVal
+        );
+      } else if (tag === 2) {
+        args.push(reader.readString(storageKitWireLimits.maxValueBytes, "Relation text argument"));
+      } else if (tag === 3) {
+        const number = int64BitsToFloat64(reader.readInt64());
+        if (!Number.isFinite(number)) {
+          throw StorageKitWireError.invalidOperation("Non-finite real relation argument");
+        }
+        args.push(number);
+      } else {
+        throw StorageKitWireError.invalidOperation(`Unknown relation argument tag: ${tag}`);
+      }
+    }
+    reader.ensureFullyRead();
+
+    this.verifyPartitionIdentityName(durableObjectName);
+    const current = this.currentCommitVersion();
+    if (current !== version) {
+      throw StorageKitWireError.transactionConflict();
+    }
+    if (!isReadOnlyRelationSQL(sql)) {
+      throw StorageKitWireError.invalidOperation("Relation query must be read-only SELECT");
+    }
+    const rows = this.all(sql, ...args);
+    if (rows.length > maximum) {
+      throw StorageKitWireError.limitExceeded("Relation row count", maximum);
+    }
+    return StorageKitWireWriter.encodeExact((writer) => {
+      writer.writeUInt32(0x31515253);
+      writer.writeInt64(version);
+      writer.writeUInt32(rows.length);
+      for (const row of rows) {
+        for (const value of Object.values(row)) {
+          if (value === null || value === undefined) {
+            writer.writeUInt8(0);
+          } else if (typeof value === "bigint") {
+            writer.writeUInt8(1);
+            writer.writeInt64(value);
+          } else if (typeof value === "number") {
+            if (Number.isSafeInteger(value)) {
+              writer.writeUInt8(1);
+              writer.writeInt64(BigInt(value));
+            } else if (Number.isFinite(value)) {
+              writer.writeUInt8(3);
+              writer.writeInt64(float64ToInt64Bits(value));
+            } else {
+              throw StorageKitWireError.invalidOperation("Relation returned non-finite number");
+            }
+          } else if (typeof value === "string") {
+            writer.writeUInt8(2);
+            writer.writeString(value);
+          } else {
+            throw StorageKitWireError.invalidOperation("Relation returned unsupported column type");
+          }
+        }
+      }
+    });
   }
 
   readiness() {
@@ -126,7 +220,7 @@ export class StorageKitSQLiteStore {
   }
 
   read(request) {
-    this.verifyReadVersion(request.expectedReadVersion);
+    const commitVersion = this.verifyReadVersion(request.expectedReadVersion);
     validateKey(request.key);
     const row = this.first("SELECT value FROM storagekit_kv WHERE key = ?", request.key);
     const value = row === null ? null : validatedValue(row.value);
@@ -136,7 +230,48 @@ export class StorageKitSQLiteStore {
     return {
       operation: operation.read,
       value,
-      currentCommitVersion: this.currentCommitVersion(),
+      currentCommitVersion: commitVersion,
+    };
+  }
+
+  readBatch(request) {
+    const commitVersion = this.verifyReadVersion(request.expectedReadVersion);
+    if (request.keys.length > 256) {
+      throw StorageKitWireError.limitExceeded("Batch read key count", 256);
+    }
+    const uniqueKeys = [];
+    const keyByHex = new Map();
+    const requestHexes = [];
+    for (const rawKey of request.keys) {
+      const key = validatedKey(rawKey);
+      const hex = bytesToHex(key);
+      requestHexes.push(hex);
+      if (!keyByHex.has(hex)) {
+        keyByHex.set(hex, key);
+        uniqueKeys.push(key);
+      }
+    }
+    const found = new Map();
+    const chunkSize = 64;
+    for (let start = 0; start < uniqueKeys.length; start += chunkSize) {
+      const chunk = uniqueKeys.slice(start, start + chunkSize);
+      const placeholders = chunk.map(() => "?").join(", ");
+      const rows = this.all(
+        `SELECT key, value FROM storagekit_kv WHERE key IN (${placeholders})`,
+        ...chunk
+      );
+      for (const row of rows) {
+        const key = validatedKey(row.key);
+        const value = validatedValue(row.value);
+        validateStoredPair(key, value);
+        found.set(bytesToHex(key), value);
+      }
+    }
+    const values = requestHexes.map((hex) => found.get(hex) ?? null);
+    return {
+      operation: operation.readBatch,
+      values,
+      currentCommitVersion: commitVersion,
     };
   }
 
@@ -449,13 +584,15 @@ export class StorageKitSQLiteStore {
   }
 
   verifyReadVersion(expectedReadVersion) {
+    const current = this.currentCommitVersion();
     if (expectedReadVersion === null || expectedReadVersion === undefined) {
-      return;
+      return current;
     }
     const version = validatedVersion(expectedReadVersion);
-    if (this.currentCommitVersion() !== version) {
+    if (current !== version) {
       throw StorageKitWireError.transactionConflict();
     }
+    return current;
   }
 
   verifyReadConflicts(observedReadVersion, readConflictRanges) {
@@ -605,22 +742,51 @@ export class StorageKitSQLiteStore {
     }
   }
 
-  bindOrVerifyPartitionIdentity(partitionIdentity) {
+  bindOrVerifyPartitionIdentity(partitionIdentity, allowBind = true) {
     const canonicalName = nameForPartitionIdentity(partitionIdentity);
+    if (this.verifiedPartitionIdentityName !== null) {
+      if (this.verifiedPartitionIdentityName !== canonicalName) {
+        throw StorageKitWireError.partitionIdentityMismatch();
+      }
+      return;
+    }
     const row = this.first(
       "SELECT value FROM storagekit_metadata WHERE key = 'partitionIdentityName'"
     );
     if (row === null) {
-      this.setMetadata("partitionIdentityName", canonicalName);
+      if (allowBind) {
+        this.setMetadata("partitionIdentityName", canonicalName);
+      }
+      this.verifiedPartitionIdentityName = canonicalName;
       return;
     }
     if (row.value !== canonicalName) {
       throw StorageKitWireError.partitionIdentityMismatch();
     }
+    this.verifiedPartitionIdentityName = canonicalName;
+  }
+
+  verifyPartitionIdentityName(canonicalName) {
+    if (this.verifiedPartitionIdentityName === canonicalName) {
+      return;
+    }
+    const row = this.first(
+      "SELECT value FROM storagekit_metadata WHERE key = 'partitionIdentityName'"
+    );
+    if (row !== null && row.value !== canonicalName) {
+      throw StorageKitWireError.partitionIdentityMismatch();
+    }
+    if (row !== null) {
+      this.verifiedPartitionIdentityName = canonicalName;
+    }
   }
 
   requireInitialized() {
     if (!this.initialized) {
+      if (this.hasCurrentSchema()) {
+        this.initialized = true;
+        return;
+      }
       throw StorageKitWireError.invalidOperation(
         "StorageKit Durable Object has not completed migration"
       );
@@ -1161,4 +1327,33 @@ function byteView(value) {
     return new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
   }
   throw StorageKitWireError.invalidOperation("SQLite returned a non-binary value");
+}
+
+function bytesToHex(bytes) {
+  let out = "";
+  for (let index = 0; index < bytes.length; index += 1) {
+    out += bytes[index].toString(16).padStart(2, "0");
+  }
+  return out;
+}
+
+const floatScratch = new ArrayBuffer(8);
+const floatView = new DataView(floatScratch);
+
+function int64BitsToFloat64(bits) {
+  floatView.setBigUint64(0, BigInt.asUintN(64, bits), true);
+  return floatView.getFloat64(0, true);
+}
+
+function float64ToInt64Bits(value) {
+  floatView.setFloat64(0, value, true);
+  return floatView.getBigInt64(0, true);
+}
+
+function isReadOnlyRelationSQL(sql) {
+  const trimmed = sql.trim().replace(/;+\s*$/, "");
+  if (trimmed.length === 0 || trimmed.includes(";")) {
+    return false;
+  }
+  return /^(?:SELECT|WITH)\b/i.test(trimmed);
 }

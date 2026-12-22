@@ -71,6 +71,17 @@ enum StorageWireValidator {
             )
             try counter.add(8)
             try counter.addOptionalVersion(request.expectedReadVersion)
+        case .readBatch(let request):
+            try counter.add(request.partitionIdentity)
+            try counter.addCollectionHeader(
+                count: request.keys.count,
+                maximum: StorageWireReadBatchRequest.maximumKeyCount
+            )
+            for key in request.keys {
+                try counter.addBytes(key, maximum: limits.maxKeyBytes)
+            }
+            try counter.add(1)
+            try counter.addOptionalVersion(request.expectedReadVersion)
         }
     }
 
@@ -118,6 +129,19 @@ enum StorageWireValidator {
             try counter.add(9)
         case .rangeSize:
             try counter.add(17)
+        case .readBatch(let response):
+            try counter.add(1)
+            try counter.addCollectionHeader(
+                count: response.values.count,
+                maximum: StorageWireReadBatchRequest.maximumKeyCount
+            )
+            for value in response.values {
+                try counter.add(1)
+                if let value {
+                    try counter.addBytes(value, maximum: limits.maxValueBytes)
+                }
+            }
+            try counter.add(8)
         case .rangeSplitPoints(let response):
             try counter.add(1)
             try counter.addCollectionHeader(

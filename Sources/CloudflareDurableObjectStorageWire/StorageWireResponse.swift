@@ -9,6 +9,7 @@ public enum StorageWireResponse: Sendable, Hashable {
     case rangeSplitPoints(
         StorageWireRangeSplitPointsResponse
     )
+    case readBatch(StorageWireReadBatchResponse)
     case failure(
         status: StorageWireFailureStatus,
         message: String
@@ -41,6 +42,10 @@ public enum StorageWireResponse: Sendable, Hashable {
             StorageWireOperation.rangeSplitPoints.encode(
                 into: &writer
             )
+            try response.encode(into: &writer)
+        case .readBatch(let response):
+            writer.writeUInt8(StorageWireStatusCode.ok.rawValue)
+            StorageWireOperation.readBatch.encode(into: &writer)
             try response.encode(into: &writer)
         case .failure(let status, let message):
             writer.writeUInt8(status.rawValue)
@@ -94,6 +99,8 @@ public enum StorageWireResponse: Sendable, Hashable {
                     from: &reader
                 )
             )
+        case .readBatch:
+            self = .readBatch(try StorageWireReadBatchResponse(from: &reader))
         }
     }
 }

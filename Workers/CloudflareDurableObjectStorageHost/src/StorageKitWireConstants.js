@@ -7,6 +7,7 @@ export const operation = Object.freeze({
   commit: 4,
   rangeSize: 5,
   rangeSplitPoints: 6,
+  readBatch: 8,
 });
 
 export const statusCode = Object.freeze({

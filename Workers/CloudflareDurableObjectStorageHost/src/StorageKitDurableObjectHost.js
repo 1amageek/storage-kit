@@ -12,9 +12,21 @@ export class StorageKitDurableObjectHost {
     this.store.migrate();
   }
 
+  hasCurrentSchema() {
+    return this.store.hasCurrentSchema();
+  }
+
   dispatchBytes(bytes) {
     try {
-      const request = StorageKitWire.decodeRequest(bytes);
+      const view = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+      if (view.byteLength >= 4
+          && view[0] === 83
+          && view[1] === 82
+          && view[2] === 81
+          && view[3] === 49) {
+        return this.store.dispatchRelation(view);
+      }
+      const request = StorageKitWire.decodeRequest(view);
       const response = this.store.dispatch(request);
       return StorageKitWire.encodeResponse(response);
     } catch (error) {

@@ -69,6 +69,19 @@ final class InMemoryCloudflareDurableObjectStorageTransport:
                     currentCommitVersion: state.versionsByPartitionIdentity[request.partitionIdentity] ?? 0
                 )
             )
+        case .readBatch(let request):
+            try verifyReadVersion(
+                request.expectedReadVersion,
+                partitionIdentity: request.partitionIdentity,
+                state: state
+            )
+            let rows = state.rowsByPartitionIdentity[request.partitionIdentity]
+            return .readBatch(
+                StorageWireReadBatchResponse(
+                    values: request.keys.map { rows?[$0] },
+                    currentCommitVersion: state.versionsByPartitionIdentity[request.partitionIdentity] ?? 0
+                )
+            )
         case .range(let request):
             try verifyReadVersion(
                 request.expectedReadVersion,

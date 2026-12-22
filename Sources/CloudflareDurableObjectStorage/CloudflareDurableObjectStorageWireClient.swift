@@ -24,6 +24,16 @@ public struct CloudflareDurableObjectStorageWireClient: CloudflareDurableObjectS
         return readResponse
     }
 
+    public func readBatch(
+        _ request: StorageWireReadBatchRequest
+    ) async throws -> StorageWireReadBatchResponse {
+        let response = try await send(.readBatch(request), operation: .read)
+        guard case .readBatch(let batchResponse) = response else {
+            throw unexpectedResponse(operation: .read)
+        }
+        return batchResponse
+    }
+
     public func range(
         _ request: StorageWireRangeRequest
     ) async throws -> StorageWireRangeResponse {
@@ -261,7 +271,8 @@ public struct CloudflareDurableObjectStorageWireClient: CloudflareDurableObjectS
             (.range, .range),
             (.commit, .commit),
             (.rangeSize, .rangeSize),
-            (.rangeSplitPoints, .rangeSplitPoints):
+            (.rangeSplitPoints, .rangeSplitPoints),
+            (.readBatch, .readBatch):
             return true
         case (.failure, _):
             return false
@@ -316,6 +327,8 @@ extension CloudflareDurableObjectStorageWireClient {
                     let number = Double(bitPattern: try reader.readUInt64())
                     guard number.isFinite else { throw RelationPlan.Failure.corrupt }
                     row.append(.real(number))
+                case (.real, 1), (.optionalReal, 1):
+                    row.append(.real(Double(try reader.readInt64())))
                 case (.optionalReal, 0), (.optionalInteger, 0): row.append(.null)
                 default: throw RelationPlan.Failure.corrupt
                 }

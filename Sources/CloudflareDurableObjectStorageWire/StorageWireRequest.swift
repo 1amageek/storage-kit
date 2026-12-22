@@ -9,6 +9,7 @@ public enum StorageWireRequest: Sendable, Hashable {
     case rangeSplitPoints(
         StorageWireRangeSplitPointsRequest
     )
+    case readBatch(StorageWireReadBatchRequest)
 
     public var operation: StorageWireOperation {
         switch self {
@@ -24,6 +25,8 @@ public enum StorageWireRequest: Sendable, Hashable {
             return .rangeSize
         case .rangeSplitPoints:
             return .rangeSplitPoints
+        case .readBatch:
+            return .readBatch
         }
     }
 
@@ -41,6 +44,8 @@ public enum StorageWireRequest: Sendable, Hashable {
         case .rangeSize(let request):
             try request.encode(into: &writer)
         case .rangeSplitPoints(let request):
+            try request.encode(into: &writer)
+        case .readBatch(let request):
             try request.encode(into: &writer)
         }
     }
@@ -67,6 +72,8 @@ public enum StorageWireRequest: Sendable, Hashable {
                     from: &reader
                 )
             )
+        case .readBatch:
+            self = .readBatch(try StorageWireReadBatchRequest(from: &reader))
         }
     }
 }

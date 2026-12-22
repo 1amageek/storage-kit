@@ -36,5 +36,6 @@ export declare class StorageKitDurableObjectHost {
   );
 
   migrate(): void;
+  hasCurrentSchema(): boolean;
   dispatchBytes(bytes: Uint8Array): Uint8Array;
 }

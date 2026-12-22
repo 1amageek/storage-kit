@@ -95,6 +95,23 @@ export class StorageKitWire {
         };
         validateOrderedRange(request.begin, request.end);
         break;
+      case operation.readBatch: {
+        const partitionIdentity = readPartitionIdentity(reader);
+        const keyCount = reader.readUInt32();
+        validateCollectionCount(keyCount, 256, "Batch read key count");
+        const keys = [];
+        for (let index = 0; index < keyCount; index += 1) {
+          keys.push(readKey(reader));
+        }
+        request = {
+          operation: op,
+          partitionIdentity,
+          keys,
+          snapshot: reader.readBool(),
+          expectedReadVersion: readOptionalInt64(reader),
+        };
+        break;
+      }
       default:
         throw StorageKitWireError.unknownOperation(op);
     }
@@ -188,6 +205,21 @@ export class StorageKitWire {
           currentCommitVersion: readVersion(reader),
         };
         break;
+      case operation.readBatch: {
+        const valueCount = reader.readUInt32();
+        validateCollectionCount(valueCount, 256, "Batch read value count");
+        const values = [];
+        for (let index = 0; index < valueCount; index += 1) {
+          values.push(readOptionalBytes(reader));
+        }
+        response = {
+          status,
+          operation: op,
+          values,
+          currentCommitVersion: readVersion(reader),
+        };
+        break;
+      }
       default:
         throw StorageKitWireError.unknownOperation(op);
     }
@@ -287,6 +319,16 @@ function writeRequestPayload(writer, request) {
       ));
       writeOptionalInt64(writer, request.expectedReadVersion);
       break;
+    case operation.readBatch:
+      writePartitionIdentity(writer, request.partitionIdentity);
+      validateCollectionCount(request.keys.length, 256, "Batch read key count");
+      writer.writeUInt32(request.keys.length);
+      for (const key of request.keys) {
+        writeKey(writer, key);
+      }
+      writer.writeBool(request.snapshot);
+      writeOptionalInt64(writer, request.expectedReadVersion);
+      break;
     default:
       throw StorageKitWireError.unknownOperation(request.operation);
   }
@@ -301,6 +343,14 @@ function writeResponsePayload(writer, response) {
       break;
     case operation.read:
       writeOptionalValue(writer, response.value);
+      writeVersion(writer, response.currentCommitVersion);
+      break;
+    case operation.readBatch:
+      validateCollectionCount(response.values.length, 256, "Batch read value count");
+      writer.writeUInt32(response.values.length);
+      for (const value of response.values) {
+        writeOptionalValue(writer, value);
+      }
       writeVersion(writer, response.currentCommitVersion);
       break;
     case operation.range:

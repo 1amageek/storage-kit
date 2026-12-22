@@ -7,6 +7,7 @@ public enum StorageWireOperation: UInt8, Sendable, Hashable {
     case commit = 4
     case rangeSize = 5
     case rangeSplitPoints = 6
+    case readBatch = 8
 
     init(from reader: inout StorageWireReader) throws(StorageWireProtocolError) {
         let tag = try StorageWireProtocolError.readUInt8(from: &reader)

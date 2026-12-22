@@ -207,6 +207,76 @@ public final class CloudflareDurableObjectStorageTransaction: Transaction, Senda
         return result
     }
 
+    public func getValues(
+        for keys: [ByteString],
+        snapshot: Bool
+    ) async throws -> [ByteString?] {
+        guard !keys.isEmpty else { return [] }
+        for key in keys {
+            try validateKey(key)
+        }
+        if let journal = try journalForAccess(operation: .read) {
+            let reader = reader
+            var values: [ByteString?] = []
+            values.reserveCapacity(keys.count)
+            for key in keys {
+                let value = try await TransactionOperationExecutor(access: self).withOperation {
+                    try reader.validateAccess(operation: .read)
+                    let item = try await journal.getValue(for: key, snapshot: snapshot,
+                        maximumByteCount: nil, using: reader)
+                    try reader.validateAccess(operation: .read)
+                    return item
+                }
+                values.append(value)
+            }
+            return values
+        }
+        var results: [ByteString?] = []
+        results.reserveCapacity(keys.count)
+        let chunkLimit = 128
+        var start = 0
+        while start < keys.count {
+            let end = min(start + chunkLimit, keys.count)
+            let chunk = Array(keys[start..<end])
+            let (phase, mutations, observedReadVersion) = state.withLock {
+                ($0.phase, $0.mutations, $0.observedReadVersion)
+            }
+            try Self.ensureOpen(phase, operation: .read)
+            let response = try await performHostCall(operation: .read) { [self] in
+                try await self.client.readBatch(
+                    StorageWireReadBatchRequest(
+                        partitionIdentity: self.partitionIdentity,
+                        keys: chunk,
+                        snapshot: snapshot,
+                        expectedReadVersion: observedReadVersion
+                    )
+                )
+            }
+            guard response.values.count == chunk.count else {
+                throw StorageError(
+                    code: .dataCorruption,
+                    operation: .read,
+                    backend: .cloudflareDurableObject,
+                    message: "Cloudflare Durable Object batch read returned unexpected value count"
+                )
+            }
+            try acceptReadVersion(response.currentCommitVersion)
+            for index in chunk.indices {
+                let key = chunk[index]
+                let committed = response.values[index]
+                if let committed {
+                    try validateStoredRow(key: key, value: committed)
+                }
+                if !snapshot {
+                    try recordReadConflictRange(.singleKey(key))
+                }
+                results.append(try value(for: key, committed: committed, applying: mutations))
+            }
+            start = end
+        }
+        return results
+    }
+
     public func getRange(
         from begin: KeySelector,
         to end: KeySelector,

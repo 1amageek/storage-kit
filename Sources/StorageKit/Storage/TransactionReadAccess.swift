@@ -24,6 +24,12 @@ public protocol TransactionReadAccess: Sendable {
         snapshot: Bool
     ) async throws -> ByteString?
 
+    /// Gets values for multiple keys in input order, returning `nil` for absent keys.
+    func getValues(
+        for keys: [ByteString],
+        snapshot: Bool
+    ) async throws -> [ByteString?]
+
     /// Gets a value while enforcing an exact upper bound before the value is
     /// returned to the caller.
     ///
@@ -62,6 +68,19 @@ public extension TransactionReadAccess {
         _ operation: @escaping @Sendable () async throws -> Void
     ) async throws {
         try await operation()
+    }
+
+    /// Default sequential fallback for backends without native batch point reads.
+    func getValues(
+        for keys: [ByteString],
+        snapshot: Bool
+    ) async throws -> [ByteString?] {
+        var values: [ByteString?] = []
+        values.reserveCapacity(keys.count)
+        for key in keys {
+            values.append(try await getValue(for: key, snapshot: snapshot))
+        }
+        return values
     }
 
     /// Bounded point-read fallback for custom transaction implementations.
